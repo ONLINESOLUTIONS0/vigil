@@ -27,6 +27,24 @@ const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const UI_DIR = path.join(REPO_ROOT, "portal-ui");
 
+(function loadLocalEnvFile() {
+  if (process.env.VIGIL_IGNORE_DOTENV === "1") return;
+  const envPath = path.join(REPO_ROOT, ".env");
+  if (!fs.existsSync(envPath)) return;
+  for (const rawLine of fs.readFileSync(envPath, "utf8").split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    const eq = line.indexOf("=");
+    if (eq <= 0) continue;
+    const key = line.slice(0, eq).trim();
+    let val = line.slice(eq + 1).trim();
+    if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+      val = val.slice(1, -1);
+    }
+    if (!(key in process.env)) process.env[key] = val;
+  }
+})();
+
 function parseCookies(req) {
   const raw = String(req.headers.cookie || "");
   const out = {};
@@ -107,10 +125,10 @@ export async function createVigilPortalApp({
 } = {}) {
   const secrets = loadPortalSecrets({ dataDir, autoBootstrap: process.env.VIGIL_AUTO_BOOTSTRAP === "1" || process.env.NODE_ENV !== "production" });
   const vault = createCryptoVault(secrets.masterKey);
-  const store = createPortalStore({ dataDir, vault });
-  const mysql = await createMysqlAdapter().catch((err) => {
-    throw err;
-  });
+  const mysql = await createMysqlAdapter();
+  const preloadedTables = mysql ? await mysql.loadAllTables() : null;
+  const store = createPortalStore({ dataDir, vault, mysql, preloadedTables });
+  await store.flushSync();
 
   const iam = createIamService({ store, secrets, sendOtpHook });
   const licensing = createLicensingService({ store, secrets });
@@ -153,7 +171,8 @@ export async function createVigilPortalApp({
   const authRateLimit = createRateLimiter({ windowMs: 60_000, max: 30 });
 
   function buildAuthCookies(req, { accessToken, refreshToken }) {
-    const secFlag = req.socket?.encrypted ? "; Secure" : "";
+    const isHttps = Boolean(req.socket?.encrypted || req.headers?.["x-forwarded-proto"] === "https");
+    const secFlag = isHttps ? "; Secure" : "";
     const out = [
       `vigil_access=${encodeURIComponent(accessToken)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=900${secFlag}`,
     ];
@@ -164,7 +183,8 @@ export async function createVigilPortalApp({
   }
 
   function clearAuthCookies(req) {
-    const secFlag = req.socket?.encrypted ? "; Secure" : "";
+    const isHttps = Boolean(req.socket?.encrypted || req.headers?.["x-forwarded-proto"] === "https");
+    const secFlag = isHttps ? "; Secure" : "";
     return [
       `vigil_access=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${secFlag}`,
       `vigil_refresh=; Path=/api/v1/auth; HttpOnly; SameSite=Strict; Max-Age=0${secFlag}`,

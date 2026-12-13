@@ -41,43 +41,39 @@ const DEFAULT_TABLES = () => ({
   },
 });
 
-export function createPortalStore({ dataDir, vault }) {
+export function createPortalStore({ dataDir, vault, mysql = null, preloadedTables = null }) {
   fs.mkdirSync(dataDir, { recursive: true });
   const dbFile = path.join(dataDir, "vigil-portal-db.json");
   const initPwFile = path.join(dataDir, ".initial-superadmin-password");
   const state = DEFAULT_TABLES();
 
-  if (fs.existsSync(dbFile)) {
-    try {
-      const parsed = JSON.parse(fs.readFileSync(dbFile, "utf8"));
-      if (parsed && typeof parsed === "object") {
-        for (const key of Object.keys(state)) {
-          if (Array.isArray(state[key]) && Array.isArray(parsed[key])) {
-            state[key] = parsed[key];
-          } else if (!Array.isArray(state[key]) && parsed[key] && typeof parsed[key] === "object") {
-            state[key] = { ...state[key], ...parsed[key] };
-          }
-        }
+  const sourceObj = preloadedTables || (fs.existsSync(dbFile) ? JSON.parse(fs.readFileSync(dbFile, "utf8")) : null);
+  if (sourceObj && typeof sourceObj === "object") {
+    for (const key of Object.keys(state)) {
+      if (Array.isArray(state[key]) && Array.isArray(sourceObj[key])) {
+        state[key] = sourceObj[key];
+      } else if (!Array.isArray(state[key]) && sourceObj[key] && typeof sourceObj[key] === "object") {
+        state[key] = { ...state[key], ...sourceObj[key] };
       }
-    } catch (err) {
-      throw new Error(`Failed to parse local portal DB ${dbFile}: ${err.message}`);
     }
   }
 
-  let flushTimer = null;
   function flushSync() {
-    if (flushTimer) {
-      clearTimeout(flushTimer);
-      flushTimer = null;
+    if (mysql) {
+      return mysql.flushSync();
     }
     const tmp = `${dbFile}.tmp.${process.pid}`;
     fs.writeFileSync(tmp, JSON.stringify(state, null, 2), { mode: 0o600, encoding: "utf8" });
     fs.renameSync(tmp, dbFile);
     try { fs.chmodSync(dbFile, 0o600); } catch {}
+    return Promise.resolve();
   }
 
-  function markDirty(_table) {
-    // Immediate atomic write ensures consistency across crash/restart; batched micro-debounce avoided for durability
+  function markDirty(table = "") {
+    if (mysql) {
+      mysql.scheduleSync(table, state);
+      return;
+    }
     flushSync();
   }
 
@@ -93,7 +89,7 @@ export function createPortalStore({ dataDir, vault }) {
       status: "active",
       created_at: new Date().toISOString(),
     });
-    flushSync();
+    markDirty("organizations");
   }
 
   if (state.portal_users.length === 0) {
@@ -117,7 +113,7 @@ export function createPortalStore({ dataDir, vault }) {
       created_at: new Date().toISOString(),
     });
     fs.writeFileSync(initPwFile, `${seedPw}\n`, { mode: 0o600, encoding: "utf8" });
-    flushSync();
+    markDirty("portal_users");
   }
 
   function clearInitialPasswordFile() {
@@ -130,23 +126,16 @@ export function createPortalStore({ dataDir, vault }) {
     if (!authUser) return new Set();
     if (authUser.role === "super_admin") {
       if (requestedOrgId) return new Set([requestedOrgId]);
-      return null; // null indicates platform-wide access
+      return null;
     }
     const allowed = new Set([authUser.org_id]);
     if (authUser.role === "partner_admin") {
-      // Child customer orgs AND active time-boxed partner support grants
       const nowMs = Date.now();
       for (const org of state.organizations) {
-        if (org.parent_org_id === authUser.org_id) {
-          allowed.add(org.id);
-        }
+        if (org.parent_org_id === authUser.org_id) allowed.add(org.id);
       }
       for (const g of state.partner_support_grants) {
-        if (
-          g.partner_org_id === authUser.org_id &&
-          !g.revoked_at &&
-          Date.parse(g.expires_at) > nowMs
-        ) {
+        if (g.partner_org_id === authUser.org_id && !g.revoked_at && Date.parse(g.expires_at) > nowMs) {
           allowed.add(g.customer_org_id);
         }
       }
