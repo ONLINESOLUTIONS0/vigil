@@ -1,0 +1,17 @@
+{
+  "name": "vigil-portal",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Vigil Portal — Hikvision-grade multi-tenant VMS, Access Control, VDP SIP Intercom, Biometric Attendance & Zero-VPN P2P Control Plane (aaPanel / MySQL 8.0 ready)",
+  "type": "module",
+  "scripts": {
+    "start": "node backend/src/server.js",
+    "test": "node --test backend/test/*.test.js"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "optionalDependencies": {
+    "mysql2": "^3.11.5"
+  }
+}

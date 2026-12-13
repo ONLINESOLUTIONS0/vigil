@@ -11,6 +11,7 @@ certs/
 *.jks
 
 # Runtime & local databases
+data/
 *.db
 *.sqlite*
 logs/

@@ -1,0 +1,636 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import http from "node:http";
+import https from "node:https";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { createMysqlAdapter } from "./db/mysql-adapter.js";
+import { createPortalStore } from "./db/store.js";
+import { verifyIsapiWebhookSignature } from "./gateways/isapi-onvif-adapter.js";
+import { createIsup5Gateway } from "./gateways/isup5-gateway.js";
+import { createVdpSipGateway } from "./gateways/vdp-sip-gateway.js";
+import { createAccessControlService } from "./modules/control/access-control-service.js";
+import { createAttendanceService } from "./modules/control/attendance-service.js";
+import { createDeviceFleetService } from "./modules/devices/device-fleet-service.js";
+import { createIamService } from "./modules/iam/iam-service.js";
+import { createLicensingService } from "./modules/licensing/licensing-service.js";
+import { createArtemisOpenApiGateway } from "./modules/openapi/artemis-gateway.js";
+import { createP2pService } from "./modules/p2p/p2p-service.js";
+import { appendAuditEntry, verifyAuditChain } from "./security/audit-chain.js";
+import { createCryptoVault } from "./security/crypto-vault.js";
+import { buildSecurityHeaders, createRateLimiter, getClientIp, isSameOriginRequest } from "./security/http-security.js";
+import { exportRsaJwk } from "./security/jwt-authority.js";
+import { loadPortalSecrets } from "./security/secrets-manager.js";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const REPO_ROOT = path.resolve(__dirname, "..", "..");
+const UI_DIR = path.join(REPO_ROOT, "portal-ui");
+
+function parseCookies(req) {
+  const raw = String(req.headers.cookie || "");
+  const out = {};
+  for (const part of raw.split(";")) {
+    const eq = part.indexOf("=");
+    if (eq > 0) {
+      const k = part.slice(0, eq).trim();
+      const v = part.slice(eq + 1).trim();
+      try { out[k] = decodeURIComponent(v); } catch { out[k] = v; }
+    }
+  }
+  return out;
+}
+
+function readJsonBody(req, maxBytes = 2_097_152) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    req.on("data", (c) => {
+      size += c.length;
+      if (size > maxBytes) {
+        req.destroy();
+        reject(new Error("Payload too large"));
+        return;
+      }
+      chunks.push(c);
+    });
+    req.on("end", () => {
+      const raw = Buffer.concat(chunks).toString("utf8");
+      if (!raw.trim()) return resolve({ parsed: {}, raw });
+      try {
+        resolve({ parsed: JSON.parse(raw), raw });
+      } catch {
+        reject(new Error("Invalid JSON payload"));
+      }
+    });
+    req.on("error", reject);
+  });
+}
+
+function sendJson(req, res, status, data, extraHeaders = {}) {
+  res.writeHead(status, {
+    ...buildSecurityHeaders(req),
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store",
+    ...extraHeaders,
+  });
+  res.end(JSON.stringify(data));
+}
+
+function serveUiFile(req, res, fileName) {
+  const safeName = path.basename(fileName);
+  const fullPath = path.join(UI_DIR, safeName);
+  if (!fs.existsSync(fullPath)) {
+    return sendJson(req, res, 404, { error: "UI asset not found" });
+  }
+  const ext = path.extname(safeName).toLowerCase();
+  const mime = ext === ".html" ? "text/html; charset=utf-8" : ext === ".css" ? "text/css; charset=utf-8" : "application/javascript; charset=utf-8";
+  res.writeHead(200, {
+    ...buildSecurityHeaders(req),
+    "Content-Type": mime,
+    "Cache-Control": ext === ".html" ? "no-store" : "public, max-age=300",
+  });
+  fs.createReadStream(fullPath).pipe(res);
+}
+
+export async function createVigilPortalApp({
+  dataDir = process.env.VIGIL_DATA_DIR ? path.resolve(process.env.VIGIL_DATA_DIR) : path.join(REPO_ROOT, "data"),
+  httpPort = Number(process.env.PORT || 8080),
+  httpsPort = Number(process.env.HTTPS_PORT || 8443),
+  isupCmsPort = Number(process.env.ISUP_CMS_PORT || 7660),
+  isupAmsPort = Number(process.env.ISUP_AMS_PORT || 7661),
+  stunPort = Number(process.env.STUN_PORT || 3478),
+  sipPort = Number(process.env.SIP_PORT || 5060),
+  host = process.env.HOST || "127.0.0.1",
+  enableGateways = true,
+  sendOtpHook = null,
+} = {}) {
+  const secrets = loadPortalSecrets({ dataDir, autoBootstrap: process.env.VIGIL_AUTO_BOOTSTRAP === "1" || process.env.NODE_ENV !== "production" });
+  const vault = createCryptoVault(secrets.masterKey);
+  const store = createPortalStore({ dataDir, vault });
+  const mysql = await createMysqlAdapter().catch((err) => {
+    throw err;
+  });
+
+  const iam = createIamService({ store, secrets, sendOtpHook });
+  const licensing = createLicensingService({ store, secrets });
+  const deviceFleet = createDeviceFleetService({ store, licensing });
+
+  let accessControl;
+  const isupGateway = createIsup5Gateway({
+    store,
+    secrets,
+    onEdgeAlarm: (dev, payload) => {
+      const ev = {
+        id: store.state.acs_attendance_events.length + 1,
+        org_id: dev.org_id,
+        device_id: dev.id,
+        door_id: payload.door_id || null,
+        person_id: payload.person_id || null,
+        event_category: payload.event_category || "alarm",
+        major_code: Number(payload.major_code || 0),
+        minor_code: Number(payload.minor_code || 0),
+        verify_mode: String(payload.verify_mode || "isup5"),
+        outcome: payload.outcome || "alert",
+        occurred_at: payload.occurred_at || new Date().toISOString(),
+        payload_json: payload,
+      };
+      store.state.acs_attendance_events.unshift(ev);
+      store.markDirty("acs_attendance_events");
+      accessControl?.evaluateLinkageRules(dev.org_id, dev.id, ev);
+    },
+  });
+
+  accessControl = createAccessControlService({ store, deviceFleet, isupGateway });
+  const attendance = createAttendanceService({ store });
+  const p2p = createP2pService({ store, secrets, deviceFleet, stunPort });
+  const vdpSip = createVdpSipGateway({
+    store,
+    onDoorUnlockRequest: (actor, doorId, meta, ip) => accessControl.remoteUnlockDoor(actor, doorId, meta, ip),
+  });
+  const artemis = createArtemisOpenApiGateway({ store, accessControl, attendance, getClientIpFn: getClientIp });
+
+  const authRateLimit = createRateLimiter({ windowMs: 60_000, max: 30 });
+
+  function buildAuthCookies(req, { accessToken, refreshToken }) {
+    const secFlag = req.socket?.encrypted ? "; Secure" : "";
+    const out = [
+      `vigil_access=${encodeURIComponent(accessToken)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=900${secFlag}`,
+    ];
+    if (refreshToken) {
+      out.push(`vigil_refresh=${encodeURIComponent(refreshToken)}; Path=/api/v1/auth; HttpOnly; SameSite=Strict; Max-Age=${14 * 86400}${secFlag}`);
+    }
+    return out;
+  }
+
+  function clearAuthCookies(req) {
+    const secFlag = req.socket?.encrypted ? "; Secure" : "";
+    return [
+      `vigil_access=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${secFlag}`,
+      `vigil_refresh=; Path=/api/v1/auth; HttpOnly; SameSite=Strict; Max-Age=0${secFlag}`,
+    ];
+  }
+
+  function authenticateRequest(req) {
+    const authHdr = String(req.headers.authorization || "");
+    let token = "";
+    let viaBearer = false;
+    if (authHdr.startsWith("Bearer ")) {
+      token = authHdr.slice(7).trim();
+      viaBearer = true;
+    } else {
+      token = parseCookies(req).vigil_access || "";
+    }
+    if (!token) return null;
+    try {
+      const { claims, user } = iam.authenticateAccessJwt(token);
+      return { claims, user, viaBearer };
+    } catch {
+      return null;
+    }
+  }
+
+  async function requestHandler(req, res) {
+    const reqUrl = new URL(req.url, `http://${req.headers.host || "localhost"}`);
+    const pathname = reqUrl.pathname;
+    const ip = getClientIp(req);
+
+    try {
+      // Static UI Routes (no secret leakage; auth enforced strictly on /api/*)
+      if (req.method === "GET" && (pathname === "/" || pathname === "/index.html" || pathname === "/login")) {
+        return serveUiFile(req, res, "index.html");
+      }
+      if (req.method === "GET" && (pathname === "/styles.css" || pathname === "/app.js")) {
+        return serveUiFile(req, res, pathname.slice(1));
+      }
+      if (req.method === "GET" && (pathname === "/health" || pathname === "/api/v1/health")) {
+        const dbOk = mysql ? await mysql.healthCheck().catch(() => false) : true;
+        return sendJson(req, res, dbOk ? 200 : 503, { ok: dbOk, service: "vigil-portal", dbMode: mysql ? "mysql8" : "local-store" });
+      }
+      if (req.method === "GET" && pathname === "/.well-known/jwks.json") {
+        return sendJson(req, res, 200, { keys: [exportRsaJwk(secrets.jwt.publicKeyPem, secrets.jwt.kid)] });
+      }
+      if (req.method === "GET" && pathname === "/api/nvr/public-key") {
+        res.writeHead(200, { ...buildSecurityHeaders(req), "Content-Type": "text/plain; charset=utf-8" });
+        res.end(secrets.license.publicKeyPem);
+        return;
+      }
+
+      // Parse JSON body when applicable
+      let body = {};
+      let rawBody = "";
+      if (["POST", "PUT", "PATCH"].includes(req.method)) {
+        const parsed = await readJsonBody(req);
+        body = parsed.parsed;
+        rawBody = parsed.raw;
+      }
+
+      // Artemis OpenAPI Gateway (/artemis/api/v1/*)
+      if (pathname.startsWith("/artemis/api/v1/")) {
+        const out = artemis.handleArtemisRoute(req, pathname, body);
+        if (out) return sendJson(req, res, out.status, out.data);
+        return sendJson(req, res, 404, { error: "OpenAPI endpoint not found" });
+      }
+
+      // ISAPI httpHosts Webhook Receiver (per-device HMAC verified)
+      if (req.method === "POST" && pathname.startsWith("/api/v1/webhooks/isapi/")) {
+        const devUid = decodeURIComponent(pathname.slice("/api/v1/webhooks/isapi/".length)).toUpperCase();
+        const dev = store.state.devices.find((d) => d.device_uid === devUid);
+        if (!dev || !verifyIsapiWebhookSignature(rawBody, req.headers["x-vigil-signature"], dev.isup_key_hash)) {
+          return sendJson(req, res, 401, { error: "Invalid ISAPI webhook signature" });
+        }
+        const ev = {
+          id: store.state.acs_attendance_events.length + 1,
+          org_id: dev.org_id,
+          device_id: dev.id,
+          door_id: body.doorId || null,
+          person_id: null,
+          event_category: body.category || "access",
+          major_code: Number(body.major || 0),
+          minor_code: Number(body.minor || 0),
+          verify_mode: "isapi_webhook",
+          outcome: body.outcome || "alert",
+          occurred_at: body.occurredAt || new Date().toISOString(),
+          payload_json: body,
+        };
+        store.state.acs_attendance_events.unshift(ev);
+        store.markDirty("acs_attendance_events");
+        const triggered = accessControl.evaluateLinkageRules(dev.org_id, dev.id, ev);
+        return sendJson(req, res, 200, { ok: true, triggeredLinkages: triggered.length });
+      }
+
+      // Legacy hardened NVR/VMS compatibility routes (/api/nvr/*)
+      if (req.method === "POST" && pathname === "/api/nvr/activate") {
+        const r = deviceFleet.activateNvrCompat(body, ip);
+        return sendJson(req, res, r.status, r.status === 200 ? r.data : { detail: r.error });
+      }
+      if (req.method === "POST" && pathname === "/api/nvr/heartbeat") {
+        const r = deviceFleet.heartbeatNvrCompat(body);
+        return sendJson(req, res, r.status, r.status === 200 ? r.data : { detail: r.error });
+      }
+      if (req.method === "POST" && pathname === "/api/nvr/backup") {
+        const r = deviceFleet.uploadBackupCompat(body);
+        return sendJson(req, res, r.status, r.status === 200 ? r.data : { detail: r.error });
+      }
+      if (req.method === "POST" && pathname === "/api/nvr/command-result") {
+        const cmd = store.state.device_commands.find((c) => c.id === body.command_id);
+        if (cmd) {
+          cmd.status = body.ok ? "succeeded" : "failed";
+          cmd.result = String(body.result || "");
+          store.markDirty("device_commands");
+        }
+        return sendJson(req, res, 200, { ok: true });
+      }
+      if (req.method === "POST" && pathname === "/api/nvr/alerts/push") {
+        const dev = store.state.devices.find((d) => d.device_uid === String(body.device_uid || "").toUpperCase());
+        if (!dev) return sendJson(req, res, 404, { detail: "Unknown NVR" });
+        const ev = {
+          id: store.state.acs_attendance_events.length + 1,
+          org_id: dev.org_id,
+          device_id: dev.id,
+          door_id: null,
+          person_id: null,
+          event_category: "alarm",
+          major_code: 0,
+          minor_code: 0,
+          verify_mode: "nvr_push",
+          outcome: "alert",
+          occurred_at: new Date().toISOString(),
+          payload_json: body,
+        };
+        store.state.acs_attendance_events.unshift(ev);
+        store.markDirty("acs_attendance_events");
+        accessControl.evaluateLinkageRules(dev.org_id, dev.id, ev);
+        return sendJson(req, res, 200, { ok: true });
+      }
+
+      // Public Authentication Routes (rate-limited)
+      if (pathname.startsWith("/api/v1/auth/")) {
+        const rl = authRateLimit(ip);
+        if (!rl.allowed) return sendJson(req, res, 429, { error: "Rate limit exceeded. Try again shortly." });
+      }
+      if (req.method === "POST" && pathname === "/api/v1/auth/register") {
+        const r = iam.startRegistration(body, ip);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+      if (req.method === "POST" && pathname === "/api/v1/auth/verify-otp") {
+        const r = iam.verifyRegistrationOtp(body, ip);
+        if (r.status !== 200) return sendJson(req, res, r.status, { error: r.error });
+        const cookies = buildAuthCookies(req, r.data);
+        return sendJson(req, res, 200, r.data, { "Set-Cookie": cookies });
+      }
+      if (req.method === "POST" && pathname === "/api/v1/auth/login") {
+        const r = iam.login(body, ip);
+        if (r.status !== 200 || r.data?.mfaRequired) {
+          return sendJson(req, res, r.status, r.data || { error: r.error });
+        }
+        const cookies = buildAuthCookies(req, r.data);
+        return sendJson(req, res, 200, r.data, { "Set-Cookie": cookies });
+      }
+      if (req.method === "POST" && pathname === "/api/v1/auth/mfa/verify-login") {
+        const r = iam.verifyMfaChallenge(body, ip);
+        if (r.status !== 200) return sendJson(req, res, r.status, { error: r.error });
+        const cookies = buildAuthCookies(req, r.data);
+        return sendJson(req, res, 200, r.data, { "Set-Cookie": cookies });
+      }
+      if (req.method === "POST" && pathname === "/api/v1/auth/refresh") {
+        const rt = body.refreshToken || parseCookies(req).vigil_refresh || "";
+        const r = iam.refreshSession(rt, ip);
+        if (r.status !== 200) return sendJson(req, res, r.status, { error: r.error });
+        const cookies = buildAuthCookies(req, r.data);
+        return sendJson(req, res, 200, r.data, { "Set-Cookie": cookies });
+      }
+      if (req.method === "POST" && pathname === "/api/v1/auth/logout") {
+        const rt = body.refreshToken || parseCookies(req).vigil_refresh || "";
+        iam.revokeRefreshToken(rt, ip);
+        return sendJson(req, res, 200, { ok: true }, { "Set-Cookie": clearAuthCookies(req) });
+      }
+
+      // Protected Authenticated Routes
+      const auth = authenticateRequest(req);
+      if (!auth) {
+        return sendJson(req, res, 401, { error: "Authentication required" });
+      }
+      const actor = auth.user;
+
+      // CSRF protection for cookie-authenticated mutations
+      if (["POST", "PUT", "PATCH", "DELETE"].includes(req.method) && !auth.viaBearer && !isSameOriginRequest(req)) {
+        appendAuditEntry(store, { orgId: actor.org_id, actorUserId: actor.id, actorEmail: actor.email, actorIp: ip, action: "csrf_blocked", targetRef: pathname, outcome: "denied" });
+        return sendJson(req, res, 403, { error: "Cross-origin state-changing request rejected by CSRF guard." });
+      }
+
+      // Mandatory password rotation check on initial super-admin bootstrap
+      if (actor.must_change_password && !["/api/v1/auth/me", "/api/v1/auth/change-password", "/api/v1/auth/logout"].includes(pathname)) {
+        return sendJson(req, res, 403, { error: "Initial administrator password must be rotated first.", mustChangePassword: true });
+      }
+
+      const actingOrgHdr = String(req.headers["x-acting-org-id"] || "").trim();
+
+      if (req.method === "GET" && pathname === "/api/v1/auth/me") {
+        return sendJson(req, res, 200, { user: iam.sanitizeUser(actor), organizations: store.filterByScope(store.state.organizations.map((o) => ({ ...o })), actor) });
+      }
+      if (req.method === "POST" && pathname === "/api/v1/auth/change-password") {
+        const r = iam.changePassword(actor, body, ip);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+      if (req.method === "POST" && pathname === "/api/v1/auth/mfa/setup") {
+        return sendJson(req, res, 200, iam.beginMfaSetup(actor));
+      }
+      if (req.method === "POST" && pathname === "/api/v1/auth/mfa/enable") {
+        const r = iam.enableMfa(actor, body.totpCode, ip);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+
+      // Organizations, Users & Partner Grants
+      if (req.method === "GET" && pathname === "/api/v1/orgs") {
+        const scope = store.getAccessibleOrgIds(actor);
+        const list = scope === null ? store.state.organizations : store.state.organizations.filter((o) => scope.has(o.id));
+        return sendJson(req, res, 200, { organizations: list });
+      }
+      if (req.method === "POST" && pathname === "/api/v1/orgs") {
+        const r = iam.createOrganization(actor, body, ip);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+      if (req.method === "GET" && pathname === "/api/v1/users") {
+        const list = store.filterByScope(store.state.portal_users, actor, actingOrgHdr).map(iam.sanitizeUser);
+        return sendJson(req, res, 200, { users: list });
+      }
+      if (req.method === "POST" && pathname === "/api/v1/users") {
+        const r = iam.createUserInOrg(actor, { ...body, orgId: body.orgId || actingOrgHdr }, ip);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+      if (req.method === "POST" && pathname === "/api/v1/partner-grants") {
+        const r = iam.createSupportGrant(actor, body, ip);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+
+      // Devices, Onboarding & Shares
+      if (req.method === "GET" && pathname === "/api/v1/devices") {
+        const list = store.filterByScope(store.state.devices, actor, actingOrgHdr).map(deviceFleet.sanitizeDevice);
+        return sendJson(req, res, 200, { devices: list });
+      }
+      if (req.method === "POST" && pathname === "/api/v1/devices") {
+        const r = deviceFleet.registerDeviceManual(actor, { ...body, orgId: body.orgId || actingOrgHdr }, ip);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+      if (req.method === "POST" && pathname === "/api/v1/devices/pairing-token") {
+        const r = deviceFleet.createPairingToken(actor, { ...body, orgId: body.orgId || actingOrgHdr }, ip);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+      if (req.method === "GET" && pathname === "/api/v1/shares") {
+        const list = store.filterByScope(store.state.resource_shares, actor, actingOrgHdr);
+        return sendJson(req, res, 200, { shares: list });
+      }
+      if (req.method === "POST" && pathname === "/api/v1/shares") {
+        const r = deviceFleet.createResourceShare(actor, body, ip);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+      if (req.method === "DELETE" && pathname.startsWith("/api/v1/shares/")) {
+        const sid = decodeURIComponent(pathname.slice("/api/v1/shares/".length));
+        const r = deviceFleet.revokeResourceShare(actor, sid, ip);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+
+      // Licensing & OTA
+      if (req.method === "GET" && pathname === "/api/v1/licenses") {
+        const list = store.filterByScope(store.state.licenses, actor, actingOrgHdr);
+        return sendJson(req, res, 200, { licenses: list });
+      }
+      if (req.method === "POST" && pathname === "/api/v1/licenses/grant") {
+        const r = licensing.grantOrUpdateLicense(actor, body, ip);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+      if (req.method === "GET" && pathname === "/api/v1/licenses/offline-keys") {
+        const list = store.filterByScope(store.state.offline_keys, actor, actingOrgHdr);
+        return sendJson(req, res, 200, { keys: list });
+      }
+      if (req.method === "POST" && pathname === "/api/v1/licenses/offline-keys") {
+        const r = licensing.issueOfflineKey(actor, { ...body, orgId: body.orgId || actingOrgHdr }, ip);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+      if (req.method === "POST" && pathname === "/api/v1/licenses/verify") {
+        try {
+          return sendJson(req, res, 200, { valid: true, payload: licensing.verifyLicenseToken(body.token) });
+        } catch (err) {
+          return sendJson(req, res, 400, { valid: false, error: err.message });
+        }
+      }
+      if (req.method === "GET" && pathname === "/api/v1/ota/releases") {
+        return sendJson(req, res, 200, { releases: store.state.ota_releases, otaPublicKeyPem: secrets.ota.publicKeyPem });
+      }
+      if (req.method === "POST" && pathname === "/api/v1/ota/releases") {
+        const r = licensing.publishOtaRelease(actor, body, ip);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+
+      // P2P Zero-VPN Stream Tickets
+      if (req.method === "POST" && pathname === "/api/v1/p2p/stream-ticket") {
+        const r = p2p.mintStreamTicket(actor, body, ip);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+
+      // Access Control, Doors, Anti-Passback, Linkage, Attendance, VDP Calls
+      if (req.method === "GET" && pathname === "/api/v1/acs/persons") {
+        return sendJson(req, res, 200, { persons: store.filterByScope(store.state.persons, actor, actingOrgHdr) });
+      }
+      if (req.method === "POST" && pathname === "/api/v1/acs/persons") {
+        const r = accessControl.createPersonWithCredential(actor, { ...body, orgId: body.orgId || actingOrgHdr }, ip);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+      if (req.method === "GET" && pathname === "/api/v1/acs/doors") {
+        return sendJson(req, res, 200, { doors: store.filterByScope(store.state.access_doors, actor, actingOrgHdr) });
+      }
+      if (req.method === "POST" && pathname === "/api/v1/acs/doors") {
+        const r = accessControl.createDoor(actor, { ...body, orgId: body.orgId || actingOrgHdr }, ip);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+      if (req.method === "POST" && pathname.startsWith("/api/v1/acs/doors/") && pathname.endsWith("/unlock")) {
+        const doorId = decodeURIComponent(pathname.slice("/api/v1/acs/doors/".length, -"/unlock".length));
+        const r = accessControl.remoteUnlockDoor(actor, doorId, body, ip);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+      if (req.method === "POST" && pathname === "/api/v1/acs/sync-queue/flush") {
+        return sendJson(req, res, 200, accessControl.flushSyncQueue(actingOrgHdr || actor.org_id));
+      }
+      if (req.method === "POST" && pathname === "/api/v1/acs/anti-passback-zones") {
+        const r = accessControl.configureAntiPassbackZone(actor, { ...body, orgId: body.orgId || actingOrgHdr }, ip);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+      if (req.method === "POST" && pathname === "/api/v1/acs/anti-passback/forgive") {
+        const r = accessControl.forgiveAntiPassback(actor, body, ip);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+      if (req.method === "GET" && pathname === "/api/v1/acs/linkage-rules") {
+        return sendJson(req, res, 200, { rules: store.filterByScope(store.state.event_linkage_rules, actor, actingOrgHdr) });
+      }
+      if (req.method === "POST" && pathname === "/api/v1/acs/linkage-rules") {
+        const r = accessControl.createLinkageRule(actor, { ...body, orgId: body.orgId || actingOrgHdr }, ip);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+      if (req.method === "GET" && pathname === "/api/v1/vdp/calls") {
+        return sendJson(req, res, 200, { calls: store.filterByScope(store.state.vdp_calls, actor, actingOrgHdr) });
+      }
+      if (req.method === "POST" && pathname.startsWith("/api/v1/vdp/calls/") && pathname.endsWith("/unlock")) {
+        const callId = decodeURIComponent(pathname.slice("/api/v1/vdp/calls/".length, -"/unlock".length));
+        const r = vdpSip.unlockFromActiveCall(actor, { callId }, ip);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+      if (req.method === "GET" && pathname === "/api/v1/attendance/shifts") {
+        return sendJson(req, res, 200, { shifts: store.filterByScope(store.state.attendance_shifts, actor, actingOrgHdr) });
+      }
+      if (req.method === "POST" && pathname === "/api/v1/attendance/shifts") {
+        const r = attendance.createShift(actor, { ...body, orgId: body.orgId || actingOrgHdr }, ip);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+      if (req.method === "GET" && pathname === "/api/v1/attendance/daily") {
+        const targetOrg = actingOrgHdr || actor.org_id;
+        if (!store.assertRecordScope({ org_id: targetOrg }, actor)) return sendJson(req, res, 403, { error: "Forbidden." });
+        return sendJson(req, res, 200, attendance.computeDailyReport(targetOrg, { dateStr: reqUrl.searchParams.get("date") || undefined }));
+      }
+      if (req.method === "GET" && pathname === "/api/v1/attendance/daily.csv") {
+        const targetOrg = actingOrgHdr || actor.org_id;
+        if (!store.assertRecordScope({ org_id: targetOrg }, actor)) return sendJson(req, res, 403, { error: "Forbidden." });
+        const csv = attendance.exportDailyCsv(targetOrg, { dateStr: reqUrl.searchParams.get("date") || undefined });
+        res.writeHead(200, {
+          ...buildSecurityHeaders(req),
+          "Content-Type": "text/csv; charset=utf-8",
+          "Content-Disposition": 'attachment; filename="vigil-attendance-daily.csv"',
+          "Cache-Control": "no-store",
+        });
+        res.end(csv);
+        return;
+      }
+      if (req.method === "GET" && pathname === "/api/v1/events") {
+        const events = store.filterByScope(store.state.acs_attendance_events, actor, actingOrgHdr).slice(0, 200);
+        return sendJson(req, res, 200, { events });
+      }
+
+      // OpenAPI Clients
+      if (req.method === "GET" && pathname === "/api/v1/openapi/clients") {
+        const list = store.filterByScope(store.state.api_clients, actor, actingOrgHdr).map(({ app_secret_enc: _s, ...c }) => c);
+        return sendJson(req, res, 200, { clients: list });
+      }
+      if (req.method === "POST" && pathname === "/api/v1/openapi/clients") {
+        const r = artemis.createApiClient(actor, { ...body, orgId: body.orgId || actingOrgHdr }, ip);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+
+      // Tamper-Evident Audit Log
+      if (req.method === "GET" && pathname === "/api/v1/audit-logs") {
+        const logs = actor.role === "super_admin"
+          ? store.state.audit_logs.slice(-200).reverse()
+          : store.filterByScope(store.state.audit_logs, actor, actingOrgHdr).slice(-200).reverse();
+        return sendJson(req, res, 200, { logs });
+      }
+      if (req.method === "POST" && pathname === "/api/v1/audit-logs/verify") {
+        if (!["super_admin", "partner_admin", "org_owner"].includes(actor.role)) {
+          return sendJson(req, res, 403, { error: "Forbidden." });
+        }
+        return sendJson(req, res, 200, verifyAuditChain(store.state.audit_logs));
+      }
+
+      return sendJson(req, res, 404, { error: `Route '${pathname}' not found` });
+    } catch (err) {
+      return sendJson(req, res, err.message === "Payload too large" ? 413 : 400, { error: err.message });
+    }
+  }
+
+  const httpServer = http.createServer(requestHandler);
+  const httpsServer = https.createServer({ key: secrets.tls.key, cert: secrets.tls.cert, minVersion: "TLSv1.2" }, requestHandler);
+
+  const attachUpgrade = (srv) => {
+    srv.on("upgrade", (req, socket) => {
+      const u = new URL(req.url, "http://localhost");
+      if (u.pathname === "/ws/p2p") {
+        return p2p.handleWebSocketUpgrade(req, socket, u);
+      }
+      socket.destroy();
+    });
+  };
+  attachUpgrade(httpServer);
+  attachUpgrade(httpsServer);
+
+  async function start() {
+    await Promise.all([
+      new Promise((r) => httpServer.listen(httpPort, host, r)),
+      new Promise((r) => httpsServer.listen(httpsPort, host, r)),
+    ]);
+    let gwPorts = { isupCmsPort: null, isupAmsPort: null, stunPort: null, sipPort: null };
+    if (enableGateways) {
+      const [isupRes, stunBound, sipBound] = await Promise.all([
+        isupGateway.start({ cmsPort: isupCmsPort, amsPort: isupAmsPort, host }),
+        p2p.startStunServer(stunPort, host),
+        vdpSip.start(sipPort, host),
+      ]);
+      gwPorts = { isupCmsPort: isupRes.cmsPort, isupAmsPort: isupRes.amsPort, stunPort: stunBound, sipPort: sipBound };
+    }
+    return {
+      httpPort: httpServer.address().port,
+      httpsPort: httpsServer.address().port,
+      ...gwPorts,
+    };
+  }
+
+  async function stop() {
+    p2p.stopStunServer();
+    vdpSip.stop();
+    isupGateway.stop();
+    httpServer.closeAllConnections?.();
+    httpsServer.closeAllConnections?.();
+    await new Promise((r) => httpServer.close(r));
+    await new Promise((r) => httpsServer.close(r));
+    if (mysql) await mysql.close();
+  }
+
+  return {
+    start,
+    stop,
+    services: { store, secrets, vault, iam, licensing, deviceFleet, accessControl, attendance, p2p, isupGateway, vdpSip, artemis, mysql },
+  };
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  const app = await createVigilPortalApp();
+  const ports = await app.start();
+  console.log(`[Vigil Portal] HTTPS=:${ports.httpsPort} HTTP=:${ports.httpPort} ISUP_CMS=:${ports.isupCmsPort} ISUP_AMS=:${ports.isupAmsPort} STUN=:${ports.stunPort} SIP=:${ports.sipPort}`);
+}

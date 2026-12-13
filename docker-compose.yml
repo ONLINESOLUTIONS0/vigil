@@ -1,0 +1,73 @@
+services:
+  mysql:
+    image: mysql:8.0
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: vigil_portal
+      MYSQL_USER: vigil_portal
+      MYSQL_PASSWORD: "${MYSQL_PASSWORD:?MYSQL_PASSWORD required}"
+      MYSQL_ROOT_PASSWORD: "${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD required}"
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./schema/001_unified_control_schema.sql:/docker-entrypoint-initdb.d/001_init.sql:ro
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+
+  coturn:
+    image: coturn/coturn:4.6-alpine
+    restart: unless-stopped
+    ports:
+      - "3478:3478/udp"
+      - "3478:3478/tcp"
+    command:
+      - "-n"
+      - "--use-auth-secret"
+      - "--static-auth-secret=${VIGIL_TURN_SECRET:?VIGIL_TURN_SECRET required}"
+      - "--realm=${VIGIL_PUBLIC_HOST:-vigil-portal.local}"
+      - "--no-tlsv1"
+      - "--no-tlsv1_1"
+
+  vigil-portal:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    environment:
+      NODE_ENV: production
+      VIGIL_AUTO_BOOTSTRAP: "1"
+      VIGIL_DATA_DIR: /app/data
+      HOST: 0.0.0.0
+      PORT: "8080"
+      HTTPS_PORT: "8443"
+      ISUP_CMS_PORT: "7660"
+      ISUP_AMS_PORT: "7661"
+      STUN_PORT: "3479"
+      SIP_PORT: "5060"
+      MYSQL_HOST: mysql
+      MYSQL_PORT: "3306"
+      MYSQL_DATABASE: vigil_portal
+      MYSQL_USER: vigil_portal
+      MYSQL_PASSWORD: "${MYSQL_PASSWORD}"
+      VIGIL_TURN_SECRET: "${VIGIL_TURN_SECRET}"
+    ports:
+      - "8443:8443"
+      - "7660:7660"
+      - "7661:7661"
+      - "5060:5060/udp"
+    volumes:
+      - vigil_data:/app/data
+
+volumes:
+  mysql_data:
+  vigil_data:

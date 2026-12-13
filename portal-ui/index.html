@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Vigil Portal — Unified Control Plane</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div id="loginView" class="auth-shell">
+    <div class="auth-card">
+      <div class="brand-row">
+        <span class="brand-badge">V</span>
+        <div>
+          <h1>Vigil Portal</h1>
+          <p class="muted">Unified VMS · Access Control · VDP · Biometric Attendance</p>
+        </div>
+      </div>
+
+      <form id="loginForm" class="stack">
+        <label>Email <input id="loginEmail" type="email" required autocomplete="username" placeholder="admin@vigil-portal.local" /></label>
+        <label>Password <input id="loginPassword" type="password" required autocomplete="current-password" /></label>
+        <label id="totpWrap" class="hidden">MFA TOTP Code <input id="loginTotp" type="text" inputmode="numeric" maxlength="6" placeholder="123456" /></label>
+        <button type="submit" class="btn primary">Sign In</button>
+      </form>
+
+      <div id="pwRotateBox" class="stack hidden">
+        <h3>Rotate Initial Administrator Password</h3>
+        <form id="rotatePwForm" class="stack">
+          <label>New Password (12+ chars, A-Z/a-z/0-9/symbol) <input id="newAdminPw" type="password" required minlength="12" /></label>
+          <button type="submit" class="btn primary">Update Password</button>
+        </form>
+      </div>
+
+      <p id="authError" class="error-text hidden"></p>
+    </div>
+  </div>
+
+  <div id="appShell" class="app-layout hidden">
+    <aside class="sidebar">
+      <div class="brand-row">
+        <span class="brand-badge">V</span>
+        <div>
+          <strong>Vigil Portal</strong>
+          <div id="sidebarOrgLabel" class="muted small">Platform Root</div>
+        </div>
+      </div>
+      <nav class="nav-list" id="navMenu">
+        <button class="nav-btn active" data-tab="overview">Overview &amp; Health</button>
+        <button class="nav-btn" data-tab="fleet">Devices &amp; P2P Onboarding</button>
+        <button class="nav-btn" data-tab="acs">Access Control &amp; Doors</button>
+        <button class="nav-btn" data-tab="attendance">Persons &amp; Attendance</button>
+        <button class="nav-btn" data-tab="vdp">VDP Intercom &amp; Events</button>
+        <button class="nav-btn" data-tab="licensing">Licensing &amp; OTA</button>
+        <button class="nav-btn" data-tab="security">OpenAPI &amp; Audit Ledger</button>
+      </nav>
+      <div class="sidebar-foot">
+        <div id="curUserBadge" class="small muted"></div>
+        <button id="logoutBtn" class="btn secondary sm">Sign Out</button>
+      </div>
+    </aside>
+
+    <main class="main-area">
+      <header class="topbar">
+        <h2 id="tabTitle">Overview &amp; Health</h2>
+        <div class="toolbar">
+          <label class="inline-label">Tenant Scope
+            <select id="orgScopeSelect"></select>
+          </label>
+          <button id="refreshAllBtn" class="btn secondary sm">Refresh</button>
+        </div>
+      </header>
+
+      <section id="tab-overview" class="tab-panel">
+        <div class="kpi-grid" id="overviewKpis"></div>
+        <div class="card">
+          <h3>Recent Events &amp; Linkage Activity</h3>
+          <div id="recentEventsTable" class="table-wrap"></div>
+        </div>
+      </section>
+
+      <section id="tab-fleet" class="tab-panel hidden">
+        <div class="grid-2">
+          <form id="registerDeviceForm" class="card stack">
+            <h3>Register Hardware (NVR / Cam / ACS / VDP / Attendance)</h3>
+            <label>Device UID <input name="deviceUid" placeholder="VGL-ACS-01" /></label>
+            <label>Category
+              <select name="category">
+                <option value="nvr">NVR / VMS</option>
+                <option value="camera">IP Camera</option>
+                <option value="access_controller">Access Controller</option>
+                <option value="vdp_door_station">VDP Door Station</option>
+                <option value="attendance_terminal">Biometric Attendance Terminal</option>
+              </select>
+            </label>
+            <label>Protocol
+              <select name="protocol">
+                <option value="isup5">ISUP 5.0 (EHome TLS)</option>
+                <option value="isapi">ISAPI (REST + Webhooks)</option>
+                <option value="onvif_ac">ONVIF Profile A/C</option>
+                <option value="sip">SIP VDP</option>
+              </select>
+            </label>
+            <label>ISUP 5.0 Encryption Key (min 8 chars) <input name="isupKey" placeholder="StrongKey#2026" /></label>
+            <button type="submit" class="btn primary">Register Device</button>
+          </form>
+          <div class="card stack">
+            <h3>QR Claim &amp; Single-Use Onboarding</h3>
+            <form id="pairingTokenForm" class="stack">
+              <label>Target Category
+                <select name="category">
+                  <option value="nvr">NVR</option>
+                  <option value="access_controller">Access Controller</option>
+                  <option value="vdp_door_station">VDP Door Station</option>
+                </select>
+              </label>
+              <button type="submit" class="btn secondary">Mint Claim Code</button>
+            </form>
+            <pre id="pairingResult" class="code-box hidden"></pre>
+          </div>
+        </div>
+        <div class="card">
+          <h3>Unified Device Fleet</h3>
+          <div id="devicesTable" class="table-wrap"></div>
+        </div>
+      </section>
+
+      <section id="tab-acs" class="tab-panel hidden">
+        <div class="grid-2">
+          <form id="createDoorForm" class="card stack">
+            <h3>Provision Access Door / VDP Relay</h3>
+            <label>Controller Device <select id="doorDeviceSelect" name="deviceId"></select></label>
+            <label>Door Name <input name="doorName" required placeholder="Main Lobby Turnstile" /></label>
+            <label>Door Index <input name="doorIndex" type="number" value="1" min="1" /></label>
+            <label>Multi-Card Required <input name="multiCardCount" type="number" value="1" min="1" /></label>
+            <label>SIP Extension (Optional VDP) <input name="sipExtension" placeholder="1001" /></label>
+            <button type="submit" class="btn primary">Create Door</button>
+          </form>
+          <div class="card stack">
+            <h3>Access Control Tools</h3>
+            <button id="flushSyncBtn" class="btn secondary">Flush Controller Sync Outbox</button>
+            <button id="forgiveApbBtn" class="btn secondary">Forgive All Anti-Passback States</button>
+            <div id="acsStatusText" class="small muted"></div>
+          </div>
+        </div>
+        <div class="card">
+          <h3>Doors &amp; Instant Remote Control</h3>
+          <div id="doorsTable" class="table-wrap"></div>
+        </div>
+      </section>
+
+      <section id="tab-attendance" class="tab-panel hidden">
+        <div class="grid-2">
+          <form id="createPersonForm" class="card stack">
+            <h3>Enroll Employee / Resident &amp; Credentials</h3>
+            <label>Employee No <input name="employeeNo" required placeholder="EMP-101" /></label>
+            <label>Full Name <input name="fullName" required placeholder="Aarav Sharma" /></label>
+            <label>Department <input name="department" placeholder="Security Operations" /></label>
+            <label>Card Number <input name="cardNo" placeholder="CARD-889911" /></label>
+            <button type="submit" class="btn primary">Enroll &amp; Queue Sync</button>
+          </form>
+          <form id="createShiftForm" class="card stack">
+            <h3>Define Shift &amp; Export Payroll</h3>
+            <label>Shift Name <input name="shiftName" required placeholder="Day Shift 09-18" /></label>
+            <label>Start Time <input name="startTime" value="09:00" /></label>
+            <label>End Time <input name="endTime" value="18:00" /></label>
+            <div class="row-gap">
+              <button type="submit" class="btn secondary">Save Shift</button>
+              <a href="/api/v1/attendance/daily.csv" class="btn primary" id="exportCsvLink">Export Daily CSV</a>
+            </div>
+          </form>
+        </div>
+        <div class="card">
+          <h3>Daily Attendance Summary</h3>
+          <div id="attendanceTable" class="table-wrap"></div>
+        </div>
+      </section>
+
+      <section id="tab-vdp" class="tab-panel hidden">
+        <div class="card">
+          <h3>Active &amp; Recent VDP Intercom Calls</h3>
+          <div id="vdpCallsTable" class="table-wrap"></div>
+        </div>
+      </section>
+
+      <section id="tab-licensing" class="tab-panel hidden">
+        <div class="grid-2">
+          <form id="offlineKeyForm" class="card stack">
+            <h3>Generate Air-Gap Offline License Key (VGL1.)</h3>
+            <label>Hardware ID Lock (min 16 hex chars) <input name="hardwareId" required placeholder="a1b2c3d4e5f67890" /></label>
+            <label>Plan
+              <select name="planCode">
+                <option value="1y">1 Year</option>
+                <option value="lifetime">Lifetime</option>
+                <option value="1m">1 Month</option>
+              </select>
+            </label>
+            <label>VMS Channels <input name="vmsChannels" type="number" value="32" /></label>
+            <button type="submit" class="btn primary">Issue Signed Key</button>
+            <pre id="offlineKeyOut" class="code-box hidden"></pre>
+          </form>
+          <div class="card">
+            <h3>Active Device Licenses</h3>
+            <div id="licensesTable" class="table-wrap"></div>
+          </div>
+        </div>
+      </section>
+
+      <section id="tab-security" class="tab-panel hidden">
+        <div class="grid-2">
+          <form id="createApiClientForm" class="card stack">
+            <h3>Artemis-Style OpenAPI Client (HMAC-SHA256)</h3>
+            <label>Application Name <input name="appName" required placeholder="HR Payroll Sync" /></label>
+            <button type="submit" class="btn primary">Generate API Key + Secret</button>
+            <pre id="apiClientOut" class="code-box hidden"></pre>
+          </form>
+          <div class="card stack">
+            <h3>Tamper-Evident Audit Chain Integrity</h3>
+            <button id="verifyAuditBtn" class="btn primary">Verify SHA-256 Audit Ledger</button>
+            <div id="auditVerifyResult" class="small muted"></div>
+          </div>
+        </div>
+        <div class="card">
+          <h3>Audit Trail</h3>
+          <div id="auditLogsTable" class="table-wrap"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

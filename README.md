@@ -19,4 +19,4 @@
 ## Repository Structure
 - [`docs/HIKVISION_ECOSYSTEM_AND_PROTOCOL_ARCHITECTURE.md`](docs/HIKVISION_ECOSYSTEM_AND_PROTOCOL_ARCHITECTURE.md) — Complete protocol, P2P, ACS/VDP/Attendance, and modular architecture blueprint.
 - [`docs/SECURITY_AND_COMPLIANCE_DESIGN.md`](docs/SECURITY_AND_COMPLIANCE_DESIGN.md) — Mandatory security invariants, auth/key design, and defense/enterprise audit checklist.
-- [`schema/001_unified_control_schema.sql`](schema/001_unified_control_schema.sql) — Multi-tenant PostgreSQL schema for organizations, RBAC, devices, licenses, persons, credentials, doors, events, and tamper-evident audit logs.
+- [`schema/001_unified_control_schema.sql`](schema/001_unified_control_schema.sql) — Multi-tenant **MySQL 8.0+ (InnoDB)** schema (aaPanel-compatible) for organizations, RBAC, devices, licenses, persons, credentials, doors, events, and tamper-evident audit logs.

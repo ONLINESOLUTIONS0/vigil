@@ -1,286 +1,290 @@
--- Vigil Portal — Unified Multi-Tenant Control Plane Schema (PostgreSQL 16+)
--- Hardened design: PostgreSQL Row-Level Security (RLS) by org_id, range partitioning
--- hooks, modular licensing, unified Person/Biometric/Door/Shift/Linkage/OpenAPI tables,
--- offline controller sync queue, and tamper-evident hash-chained audit ledger.
+-- Vigil Portal — Unified Multi-Tenant Control Plane Schema (MySQL 8.0+ / MariaDB for aaPanel)
+-- Engine: InnoDB, utf8mb4_unicode_ci
+-- Covers: Partner/Customer Tenancy, IAM/MFA, Devices (VMS/ACS/VDP/Attendance), Outbox Sync Queue,
+--         Modular Licensing, Persons & Encrypted Biometrics, Doors, Anti-Passback, Shifts,
+--         Linkage Rules, Artemis OpenAPI Clients, Partitioned Events, and Tamper-Evident Audit Chain.
 
-CREATE EXTENSION IF NOT EXISTS pgcrypto;
+SET NAMES utf8mb4;
+SET time_zone = '+00:00';
 
 -- 1. TENANCY & PARTNER HIERARCHY (Hik-Partner Pro Model)
-CREATE TABLE organizations (
-    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    parent_org_id   UUID REFERENCES organizations(id) ON DELETE RESTRICT,
-    org_type        TEXT NOT NULL CHECK (org_type IN ('platform', 'partner', 'customer')),
-    slug            TEXT NOT NULL UNIQUE,
-    name            TEXT NOT NULL,
-    branding_json   JSONB NOT NULL DEFAULT '{}'::jsonb,
-    status          TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'suspended', 'archived')),
-    created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
-);
+CREATE TABLE IF NOT EXISTS organizations (
+    id              CHAR(36) PRIMARY KEY,
+    parent_org_id   CHAR(36) NULL,
+    org_type        ENUM('platform', 'partner', 'customer') NOT NULL,
+    slug            VARCHAR(96) NOT NULL UNIQUE,
+    name            VARCHAR(180) NOT NULL,
+    branding_json   JSON NOT NULL,
+    status          ENUM('active', 'suspended', 'archived') NOT NULL DEFAULT 'active',
+    created_at      DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    CONSTRAINT fk_org_parent FOREIGN KEY (parent_org_id) REFERENCES organizations(id) ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
-CREATE TABLE sites (
-    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    org_id          UUID NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
-    parent_site_id  UUID REFERENCES sites(id) ON DELETE SET NULL,
-    name            TEXT NOT NULL,
-    timezone        TEXT NOT NULL DEFAULT 'UTC',
-    address         TEXT NOT NULL DEFAULT '',
-    created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-CREATE INDEX idx_sites_org ON sites(org_id);
+CREATE TABLE IF NOT EXISTS sites (
+    id              CHAR(36) PRIMARY KEY,
+    org_id          CHAR(36) NOT NULL,
+    parent_site_id  CHAR(36) NULL,
+    name            VARCHAR(160) NOT NULL,
+    timezone        VARCHAR(64) NOT NULL DEFAULT 'UTC',
+    address         VARCHAR(300) NOT NULL DEFAULT '',
+    created_at      DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    INDEX idx_sites_org (org_id),
+    CONSTRAINT fk_sites_org FOREIGN KEY (org_id) REFERENCES organizations(id) ON DELETE CASCADE,
+    CONSTRAINT fk_sites_parent FOREIGN KEY (parent_site_id) REFERENCES sites(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- 2. PORTAL USERS, MFA & REVOCABLE SESSIONS
-CREATE TABLE portal_users (
-    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    org_id          UUID NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
-    email           TEXT NOT NULL UNIQUE,
-    full_name       TEXT NOT NULL,
-    password_hash   TEXT NOT NULL, -- Argon2id
-    role            TEXT NOT NULL CHECK (role IN ('super_admin', 'partner_admin', 'org_owner', 'operator', 'viewer')),
-    mfa_enabled     BOOLEAN NOT NULL DEFAULT FALSE,
-    mfa_secret_enc  TEXT NOT NULL DEFAULT '', -- AES-256-GCM
-    failed_attempts INTEGER NOT NULL DEFAULT 0,
-    locked_until    TIMESTAMPTZ,
-    status          TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'suspended', 'pending_verification')),
-    created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-CREATE INDEX idx_portal_users_org ON portal_users(org_id);
+-- 2. PORTAL USERS, MFA, PARTNER CONSENT & REVOCABLE REFRESH TOKENS
+CREATE TABLE IF NOT EXISTS portal_users (
+    id                   CHAR(36) PRIMARY KEY,
+    org_id               CHAR(36) NOT NULL,
+    email                VARCHAR(190) NOT NULL UNIQUE,
+    full_name            VARCHAR(160) NOT NULL,
+    password_hash        VARCHAR(255) NOT NULL, -- salted scrypt / Argon2id
+    role                 ENUM('super_admin', 'partner_admin', 'org_owner', 'operator', 'viewer') NOT NULL,
+    mfa_enabled          TINYINT(1) NOT NULL DEFAULT 0,
+    mfa_secret_enc       TEXT NOT NULL,
+    mfa_last_step        BIGINT NOT NULL DEFAULT -1,
+    must_change_password TINYINT(1) NOT NULL DEFAULT 0,
+    failed_attempts      INT NOT NULL DEFAULT 0,
+    locked_until         DATETIME(3) NULL,
+    status               ENUM('active', 'suspended', 'pending_verification') NOT NULL DEFAULT 'active',
+    created_at           DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    INDEX idx_users_org (org_id),
+    CONSTRAINT fk_users_org FOREIGN KEY (org_id) REFERENCES organizations(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
-CREATE TABLE refresh_tokens (
-    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    user_id         UUID NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
-    token_hash      TEXT NOT NULL UNIQUE, -- SHA-256 of opaque secret
-    family_id       UUID NOT NULL,
-    device_label    TEXT NOT NULL DEFAULT '',
-    expires_at      TIMESTAMPTZ NOT NULL,
-    revoked_at      TIMESTAMPTZ,
-    created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-CREATE INDEX idx_refresh_tokens_user ON refresh_tokens(user_id);
+CREATE TABLE IF NOT EXISTS refresh_tokens (
+    id              CHAR(36) PRIMARY KEY,
+    user_id         CHAR(36) NOT NULL,
+    token_hash      CHAR(64) NOT NULL UNIQUE,
+    family_id       CHAR(36) NOT NULL,
+    device_label    VARCHAR(64) NOT NULL DEFAULT '',
+    expires_at      DATETIME(3) NOT NULL,
+    revoked_at      DATETIME(3) NULL,
+    created_at      DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    INDEX idx_rt_user (user_id),
+    INDEX idx_rt_family (family_id),
+    CONSTRAINT fk_rt_user FOREIGN KEY (user_id) REFERENCES portal_users(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- Time-boxed customer consent grants allowing Partner/Dealer remote maintenance
-CREATE TABLE partner_support_grants (
-    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    customer_org_id UUID NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
-    partner_org_id  UUID NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
-    scope           TEXT NOT NULL CHECK (scope IN ('health_only', 'config_read', 'config_write', 'live_debug')),
-    expires_at      TIMESTAMPTZ NOT NULL,
-    revoked_at      TIMESTAMPTZ,
-    approved_by     UUID NOT NULL REFERENCES portal_users(id),
-    created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
-);
+CREATE TABLE IF NOT EXISTS partner_support_grants (
+    id              CHAR(36) PRIMARY KEY,
+    customer_org_id CHAR(36) NOT NULL,
+    partner_org_id  CHAR(36) NOT NULL,
+    scope           ENUM('health_only', 'config_read', 'config_write', 'live_debug') NOT NULL,
+    expires_at      DATETIME(3) NOT NULL,
+    revoked_at      DATETIME(3) NULL,
+    approved_by     CHAR(36) NOT NULL,
+    created_at      DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    INDEX idx_grants_lookup (partner_org_id, customer_org_id, expires_at),
+    CONSTRAINT fk_grant_cust FOREIGN KEY (customer_org_id) REFERENCES organizations(id) ON DELETE CASCADE,
+    CONSTRAINT fk_grant_part FOREIGN KEY (partner_org_id) REFERENCES organizations(id) ON DELETE CASCADE,
+    CONSTRAINT fk_grant_user FOREIGN KEY (approved_by) REFERENCES portal_users(id) ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- 3. UNIFIED HARDWARE FLEET (NVR, Camera, Access Control, VDP, Biometric Attendance)
-CREATE TABLE devices (
-    id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    org_id              UUID NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
-    site_id             UUID REFERENCES sites(id) ON DELETE SET NULL,
-    parent_device_id    UUID REFERENCES devices(id) ON DELETE CASCADE,
-    device_uid          TEXT NOT NULL UNIQUE,
-    hardware_id         TEXT NOT NULL DEFAULT '',
-    device_category     TEXT NOT NULL CHECK (device_category IN (
-        'nvr', 'camera', 'access_controller', 'vdp_door_station', 'vdp_indoor_monitor', 'attendance_terminal'
-    )),
-    protocol            TEXT NOT NULL CHECK (protocol IN ('isup5', 'isapi', 'onvif_sgt', 'onvif_ac', 'sip', 'rtsp')),
-    firmware_version    TEXT NOT NULL DEFAULT '',
-    uplink_mode         TEXT NOT NULL DEFAULT 'p2p' CHECK (uplink_mode IN ('p2p', 'isup5', 'lan_only', 'offline')),
-    stream_enc_hash     TEXT NOT NULL DEFAULT '', -- Hash/verifier for stream encryption verification code
-    isup_key_hash       TEXT NOT NULL DEFAULT '', -- Hash of EHome 5.0 device auth key
-    online              BOOLEAN NOT NULL DEFAULT FALSE,
-    last_heartbeat_at   TIMESTAMPTZ,
-    telemetry_json      JSONB NOT NULL DEFAULT '{}'::jsonb,
-    created_at          TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-CREATE INDEX idx_devices_org_category ON devices(org_id, device_category);
+CREATE TABLE IF NOT EXISTS devices (
+    id                CHAR(36) PRIMARY KEY,
+    org_id            CHAR(36) NOT NULL,
+    site_id           CHAR(36) NULL,
+    parent_device_id  CHAR(36) NULL,
+    device_uid        VARCHAR(64) NOT NULL UNIQUE,
+    hardware_id       VARCHAR(128) NOT NULL DEFAULT '',
+    device_category   ENUM('nvr', 'camera', 'access_controller', 'vdp_door_station', 'vdp_indoor_monitor', 'attendance_terminal') NOT NULL,
+    protocol          ENUM('isup5', 'isapi', 'onvif_sgt', 'onvif_ac', 'sip', 'rtsp') NOT NULL,
+    firmware_version  VARCHAR(64) NOT NULL DEFAULT '',
+    uplink_mode       ENUM('p2p', 'isup5', 'lan_only', 'offline') NOT NULL DEFAULT 'p2p',
+    stream_enc_hash   VARCHAR(128) NOT NULL DEFAULT '',
+    isup_key_hash     VARCHAR(128) NOT NULL DEFAULT '',
+    online            TINYINT(1) NOT NULL DEFAULT 0,
+    lan_ip            VARCHAR(64) NOT NULL DEFAULT '',
+    vpn_ip            VARCHAR(64) NOT NULL DEFAULT '',
+    web_port          INT NOT NULL DEFAULT 3443,
+    last_heartbeat_at DATETIME(3) NULL,
+    telemetry_json    JSON NOT NULL,
+    created_at        DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    INDEX idx_devices_org_cat (org_id, device_category),
+    CONSTRAINT fk_dev_org FOREIGN KEY (org_id) REFERENCES organizations(id) ON DELETE CASCADE,
+    CONSTRAINT fk_dev_site FOREIGN KEY (site_id) REFERENCES sites(id) ON DELETE SET NULL,
+    CONSTRAINT fk_dev_parent FOREIGN KEY (parent_device_id) REFERENCES devices(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- Reliable outbox queue for syncing users/faces/cards/rules down to occasionally offline edge controllers
-CREATE TABLE device_sync_queue (
-    id              BIGSERIAL PRIMARY KEY,
-    org_id          UUID NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
-    device_id       UUID NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
-    operation       TEXT NOT NULL CHECK (operation IN ('upsert_user', 'delete_user', 'upsert_face', 'door_rule', 'config_patch')),
-    payload_json    JSONB NOT NULL,
-    attempts        INTEGER NOT NULL DEFAULT 0,
-    next_retry_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
-    status          TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'dispatched', 'acked', 'failed')),
-    last_error      TEXT NOT NULL DEFAULT '',
-    created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-CREATE INDEX idx_sync_queue_pending ON device_sync_queue(device_id, status, next_retry_at);
+CREATE TABLE IF NOT EXISTS device_sync_queue (
+    id              BIGINT AUTO_INCREMENT PRIMARY KEY,
+    org_id          CHAR(36) NOT NULL,
+    device_id       CHAR(36) NOT NULL,
+    operation       ENUM('upsert_user', 'delete_user', 'upsert_face', 'door_rule', 'config_patch') NOT NULL,
+    payload_json    JSON NOT NULL,
+    attempts        INT NOT NULL DEFAULT 0,
+    next_retry_at   DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    status          ENUM('pending', 'dispatched', 'acked', 'failed') NOT NULL DEFAULT 'pending',
+    last_error      TEXT NOT NULL,
+    created_at      DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    INDEX idx_sync_pending (device_id, status, next_retry_at),
+    CONSTRAINT fk_sync_dev FOREIGN KEY (device_id) REFERENCES devices(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- 4. MODULAR HIKCENTRAL-STYLE LICENSING & OFFLINE KEYS
-CREATE TABLE licenses (
-    id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    org_id              UUID NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
-    device_id           UUID REFERENCES devices(id) ON DELETE CASCADE,
-    license_mode        TEXT NOT NULL CHECK (license_mode IN ('online_jwt', 'offline_key')),
-    plan_code           TEXT NOT NULL,
-    entitlements_json   JSONB NOT NULL, -- {"vms_channels":32,"acs_doors":4,"vdp_stations":2,"attendance_terminals":2,"cloud_relay_gb":50}
-    hardware_id_lock    TEXT NOT NULL DEFAULT '',
-    status              TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'expired', 'suspended', 'revoked')),
-    expires_at          TIMESTAMPTZ,
-    issued_by           UUID REFERENCES portal_users(id),
-    created_at          TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-CREATE INDEX idx_licenses_org_device ON licenses(org_id, device_id);
+CREATE TABLE IF NOT EXISTS licenses (
+    id                CHAR(36) PRIMARY KEY,
+    org_id            CHAR(36) NOT NULL,
+    device_id         CHAR(36) NOT NULL,
+    license_mode      ENUM('online_jwt', 'offline_key') NOT NULL,
+    plan_code         VARCHAR(32) NOT NULL,
+    entitlements_json JSON NOT NULL,
+    hardware_id_lock  VARCHAR(128) NOT NULL DEFAULT '',
+    status            ENUM('active', 'expired', 'suspended', 'revoked') NOT NULL DEFAULT 'active',
+    expires_at        DATETIME(3) NULL,
+    issued_by         CHAR(36) NULL,
+    created_at        DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    INDEX idx_lic_org_dev (org_id, device_id),
+    CONSTRAINT fk_lic_org FOREIGN KEY (org_id) REFERENCES organizations(id) ON DELETE CASCADE,
+    CONSTRAINT fk_lic_dev FOREIGN KEY (device_id) REFERENCES devices(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- 5. GRANULAR DEVICE / CHANNEL / DOOR PERMISSIONS & SHARING
-CREATE TABLE resource_shares (
-    id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    org_id              UUID NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
-    device_id           UUID NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
-    grantee_user_id     UUID NOT NULL REFERENCES portal_users(id) ON DELETE CASCADE,
-    allowed_channels    JSONB NOT NULL DEFAULT '["*"]'::jsonb,
-    can_live            BOOLEAN NOT NULL DEFAULT TRUE,
-    can_playback        BOOLEAN NOT NULL DEFAULT FALSE,
-    can_ptz             BOOLEAN NOT NULL DEFAULT FALSE,
-    can_talk            BOOLEAN NOT NULL DEFAULT FALSE,
-    can_unlock_door     BOOLEAN NOT NULL DEFAULT FALSE,
-    can_manage_config   BOOLEAN NOT NULL DEFAULT FALSE,
-    expires_at          TIMESTAMPTZ,
-    revoked_at          TIMESTAMPTZ,
-    created_by          UUID REFERENCES portal_users(id),
-    created_at          TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-CREATE INDEX idx_shares_grantee ON resource_shares(grantee_user_id);
+CREATE TABLE IF NOT EXISTS resource_shares (
+    id                CHAR(36) PRIMARY KEY,
+    org_id            CHAR(36) NOT NULL,
+    device_id         CHAR(36) NOT NULL,
+    grantee_user_id   CHAR(36) NOT NULL,
+    allowed_channels  JSON NOT NULL,
+    can_live          TINYINT(1) NOT NULL DEFAULT 1,
+    can_playback      TINYINT(1) NOT NULL DEFAULT 0,
+    can_ptz           TINYINT(1) NOT NULL DEFAULT 0,
+    can_talk          TINYINT(1) NOT NULL DEFAULT 0,
+    can_unlock_door   TINYINT(1) NOT NULL DEFAULT 0,
+    can_manage_config TINYINT(1) NOT NULL DEFAULT 0,
+    expires_at        DATETIME(3) NULL,
+    revoked_at        DATETIME(3) NULL,
+    created_by        CHAR(36) NULL,
+    created_at        DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    INDEX idx_shares_grantee (grantee_user_id, device_id),
+    CONSTRAINT fk_share_dev FOREIGN KEY (device_id) REFERENCES devices(id) ON DELETE CASCADE,
+    CONSTRAINT fk_share_user FOREIGN KEY (grantee_user_id) REFERENCES portal_users(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- 6. ACCESS CONTROL, VDP, LINKAGE RULES & BIOMETRIC ATTENDANCE DOMAIN
-CREATE TABLE persons (
-    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    org_id          UUID NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
-    employee_no     TEXT NOT NULL,
-    full_name       TEXT NOT NULL,
-    department      TEXT NOT NULL DEFAULT '',
-    person_type     TEXT NOT NULL DEFAULT 'employee' CHECK (person_type IN ('employee', 'resident', 'visitor', 'contractor')),
-    valid_from      TIMESTAMPTZ NOT NULL DEFAULT now(),
-    valid_until     TIMESTAMPTZ,
-    status          TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'disabled')),
-    created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
-    UNIQUE (org_id, employee_no)
-);
+-- 6. ACCESS CONTROL, VDP, LINKAGE RULES & BIOMETRIC ATTENDANCE
+CREATE TABLE IF NOT EXISTS persons (
+    id              CHAR(36) PRIMARY KEY,
+    org_id          CHAR(36) NOT NULL,
+    employee_no     VARCHAR(64) NOT NULL,
+    full_name       VARCHAR(160) NOT NULL,
+    department      VARCHAR(120) NOT NULL DEFAULT '',
+    person_type     ENUM('employee', 'resident', 'visitor', 'contractor') NOT NULL DEFAULT 'employee',
+    valid_from      DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    valid_until     DATETIME(3) NULL,
+    status          ENUM('active', 'disabled') NOT NULL DEFAULT 'active',
+    created_at      DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    UNIQUE KEY uq_org_emp (org_id, employee_no),
+    CONSTRAINT fk_person_org FOREIGN KEY (org_id) REFERENCES organizations(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
-CREATE TABLE person_credentials (
-    id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    org_id              UUID NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
-    person_id           UUID NOT NULL REFERENCES persons(id) ON DELETE CASCADE,
-    cred_type           TEXT NOT NULL CHECK (cred_type IN ('card', 'pin', 'face_template', 'fingerprint_template')),
-    cred_identifier     TEXT NOT NULL DEFAULT '',
-    secret_payload_enc  TEXT NOT NULL, -- AES-256-GCM envelope encrypted
-    sync_status         TEXT NOT NULL DEFAULT 'pending' CHECK (sync_status IN ('pending', 'synced', 'failed')),
-    created_at          TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-CREATE INDEX idx_person_creds_person ON person_credentials(person_id);
+CREATE TABLE IF NOT EXISTS person_credentials (
+    id                  CHAR(36) PRIMARY KEY,
+    org_id              CHAR(36) NOT NULL,
+    person_id           CHAR(36) NOT NULL,
+    cred_type           ENUM('card', 'pin', 'face_template', 'fingerprint_template') NOT NULL,
+    cred_identifier     VARCHAR(96) NOT NULL DEFAULT '',
+    secret_payload_enc  MEDIUMTEXT NOT NULL, -- AES-256-GCM encrypted template/PIN
+    sync_status         ENUM('pending', 'synced', 'failed') NOT NULL DEFAULT 'pending',
+    created_at          DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    INDEX idx_pcred_person (person_id),
+    CONSTRAINT fk_pcred_person FOREIGN KEY (person_id) REFERENCES persons(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
-CREATE TABLE access_doors (
-    id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    org_id              UUID NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
-    device_id           UUID NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
-    door_index          INTEGER NOT NULL DEFAULT 1,
-    door_name           TEXT NOT NULL,
-    door_mode           TEXT NOT NULL DEFAULT 'normal' CHECK (door_mode IN ('normal', 'always_open', 'always_closed', 'interlock')),
-    multi_card_count    INTEGER NOT NULL DEFAULT 1,
-    first_card_enabled  BOOLEAN NOT NULL DEFAULT FALSE,
-    sip_extension       TEXT NOT NULL DEFAULT '',
-    UNIQUE (device_id, door_index)
-);
+CREATE TABLE IF NOT EXISTS access_doors (
+    id                  CHAR(36) PRIMARY KEY,
+    org_id              CHAR(36) NOT NULL,
+    device_id           CHAR(36) NOT NULL,
+    door_index          INT NOT NULL DEFAULT 1,
+    door_name           VARCHAR(120) NOT NULL,
+    door_mode           ENUM('normal', 'always_open', 'always_closed', 'interlock') NOT NULL DEFAULT 'normal',
+    multi_card_count    INT NOT NULL DEFAULT 1,
+    first_card_enabled  TINYINT(1) NOT NULL DEFAULT 0,
+    sip_extension       VARCHAR(32) NOT NULL DEFAULT '',
+    UNIQUE KEY uq_dev_door (device_id, door_index),
+    CONSTRAINT fk_door_dev FOREIGN KEY (device_id) REFERENCES devices(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
-CREATE TABLE anti_passback_zones (
-    id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    org_id              UUID NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
-    site_id             UUID REFERENCES sites(id) ON DELETE CASCADE,
-    zone_mode           TEXT NOT NULL CHECK (zone_mode IN ('area', 'route')),
-    rules_json          JSONB NOT NULL, -- Ordered readers / IN-OUT door groups
-    forgive_cron        TEXT NOT NULL DEFAULT '0 3 * * *'
-);
+CREATE TABLE IF NOT EXISTS anti_passback_zones (
+    id              CHAR(36) PRIMARY KEY,
+    org_id          CHAR(36) NOT NULL,
+    site_id         CHAR(36) NULL,
+    zone_mode       ENUM('area', 'route') NOT NULL,
+    rules_json      JSON NOT NULL,
+    forgive_cron    VARCHAR(64) NOT NULL DEFAULT '0 3 * * *',
+    INDEX idx_apb_org (org_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
-CREATE TABLE attendance_shifts (
-    id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    org_id              UUID NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
-    shift_name          TEXT NOT NULL,
-    start_time          TIME NOT NULL,
-    end_time            TIME NOT NULL,
-    grace_late_mins     INTEGER NOT NULL DEFAULT 15,
-    early_leave_mins    INTEGER NOT NULL DEFAULT 10,
-    break_mins          INTEGER NOT NULL DEFAULT 60,
-    work_days_mask      INTEGER NOT NULL DEFAULT 62 -- Mon-Fri bitmask
-);
+CREATE TABLE IF NOT EXISTS attendance_shifts (
+    id               CHAR(36) PRIMARY KEY,
+    org_id           CHAR(36) NOT NULL,
+    shift_name       VARCHAR(120) NOT NULL,
+    start_time       TIME NOT NULL,
+    end_time         TIME NOT NULL,
+    grace_late_mins  INT NOT NULL DEFAULT 15,
+    early_leave_mins INT NOT NULL DEFAULT 10,
+    break_mins       INT NOT NULL DEFAULT 60,
+    work_days_mask   INT NOT NULL DEFAULT 62,
+    INDEX idx_shift_org (org_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
-CREATE TABLE event_linkage_rules (
-    id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    org_id              UUID NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
-    rule_name           TEXT NOT NULL,
-    source_device_id    UUID REFERENCES devices(id) ON DELETE CASCADE,
-    event_match_json    JSONB NOT NULL, -- {"major":5,"minor":75} or {"event":"door_forced"}
-    actions_json        JSONB NOT NULL, -- [{"type":"ptz_preset","device_id":"...","preset":1},{"type":"snapshot"}]
-    enabled             BOOLEAN NOT NULL DEFAULT TRUE,
-    created_at          TIMESTAMPTZ NOT NULL DEFAULT now()
-);
+CREATE TABLE IF NOT EXISTS event_linkage_rules (
+    id               CHAR(36) PRIMARY KEY,
+    org_id           CHAR(36) NOT NULL,
+    rule_name        VARCHAR(160) NOT NULL,
+    source_device_id CHAR(36) NULL,
+    event_match_json JSON NOT NULL,
+    actions_json     JSON NOT NULL,
+    enabled          TINYINT(1) NOT NULL DEFAULT 1,
+    created_at       DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    INDEX idx_linkage_org (org_id, enabled)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- Monthly partitioned event stream for scale (create monthly child partitions in migrations)
-CREATE TABLE acs_attendance_events (
-    id              BIGSERIAL,
-    org_id          UUID NOT NULL,
-    device_id       UUID NOT NULL,
-    door_id         UUID,
-    person_id       UUID,
-    event_category  TEXT NOT NULL CHECK (event_category IN ('access', 'attendance', 'vdp_call', 'alarm')),
-    major_code      INTEGER NOT NULL DEFAULT 0,
-    minor_code      INTEGER NOT NULL DEFAULT 0,
-    verify_mode     TEXT NOT NULL DEFAULT '',
-    outcome         TEXT NOT NULL CHECK (outcome IN ('granted', 'denied', 'ring', 'missed', 'alert')),
-    occurred_at     TIMESTAMPTZ NOT NULL,
-    payload_json    JSONB NOT NULL DEFAULT '{}'::jsonb,
-    PRIMARY KEY (id, occurred_at)
-) PARTITION BY RANGE (occurred_at);
-CREATE INDEX idx_acs_events_org_time ON acs_attendance_events(org_id, occurred_at DESC);
+CREATE TABLE IF NOT EXISTS acs_attendance_events (
+    id              BIGINT AUTO_INCREMENT,
+    org_id          CHAR(36) NOT NULL,
+    device_id       CHAR(36) NOT NULL,
+    door_id         CHAR(36) NULL,
+    person_id       CHAR(36) NULL,
+    event_category  ENUM('access', 'attendance', 'vdp_call', 'alarm') NOT NULL,
+    major_code      INT NOT NULL DEFAULT 0,
+    minor_code      INT NOT NULL DEFAULT 0,
+    verify_mode     VARCHAR(32) NOT NULL DEFAULT '',
+    outcome         ENUM('granted', 'denied', 'ring', 'missed', 'alert') NOT NULL,
+    occurred_at     DATETIME(3) NOT NULL,
+    payload_json    JSON NOT NULL,
+    PRIMARY KEY (id, occurred_at),
+    INDEX idx_events_org_time (org_id, occurred_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- 7. OPENAPI / ARTEMIS-STYLE HMAC CLIENT CREDENTIALS
-CREATE TABLE api_clients (
-    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    org_id          UUID NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
-    app_name        TEXT NOT NULL,
-    app_key         TEXT NOT NULL UNIQUE,
-    app_secret_enc  TEXT NOT NULL, -- AES-256-GCM (used strictly for HMAC verification)
-    scopes_json     JSONB NOT NULL DEFAULT '[]'::jsonb,
-    ip_allowlist    JSONB NOT NULL DEFAULT '[]'::jsonb,
-    status          TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'revoked')),
-    created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
-);
+-- 7. ARTEMIS-STYLE OPENAPI CLIENTS & AUDIT LEDGER
+CREATE TABLE IF NOT EXISTS api_clients (
+    id              CHAR(36) PRIMARY KEY,
+    org_id          CHAR(36) NOT NULL,
+    app_name        VARCHAR(120) NOT NULL,
+    app_key         VARCHAR(64) NOT NULL UNIQUE,
+    app_secret_enc  TEXT NOT NULL,
+    scopes_json     JSON NOT NULL,
+    ip_allowlist    JSON NOT NULL,
+    status          ENUM('active', 'revoked') NOT NULL DEFAULT 'active',
+    created_at      DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    INDEX idx_api_org (org_id),
+    CONSTRAINT fk_api_org FOREIGN KEY (org_id) REFERENCES organizations(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- 8. TAMPER-EVIDENT HASH-CHAINED AUDIT LOG
-CREATE TABLE audit_logs (
-    seq_id          BIGSERIAL PRIMARY KEY,
-    org_id          UUID REFERENCES organizations(id) ON DELETE SET NULL,
-    actor_user_id   UUID REFERENCES portal_users(id) ON DELETE SET NULL,
-    actor_ip        TEXT NOT NULL DEFAULT '',
-    action          TEXT NOT NULL,
-    target_ref      TEXT NOT NULL DEFAULT '',
-    outcome         TEXT NOT NULL CHECK (outcome IN ('success', 'denied', 'error')),
-    details_json    JSONB NOT NULL DEFAULT '{}'::jsonb,
-    prev_hash       TEXT NOT NULL,
-    entry_hash      TEXT NOT NULL UNIQUE,
-    created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-
--- 9. POSTGRESQL ROW-LEVEL SECURITY (DB-Enforced Multi-Tenant Isolation)
-ALTER TABLE sites ENABLE ROW LEVEL SECURITY;
-ALTER TABLE portal_users ENABLE ROW LEVEL SECURITY;
-ALTER TABLE devices ENABLE ROW LEVEL SECURITY;
-ALTER TABLE device_sync_queue ENABLE ROW LEVEL SECURITY;
-ALTER TABLE licenses ENABLE ROW LEVEL SECURITY;
-ALTER TABLE resource_shares ENABLE ROW LEVEL SECURITY;
-ALTER TABLE persons ENABLE ROW LEVEL SECURITY;
-ALTER TABLE person_credentials ENABLE ROW LEVEL SECURITY;
-ALTER TABLE access_doors ENABLE ROW LEVEL SECURITY;
-ALTER TABLE anti_passback_zones ENABLE ROW LEVEL SECURITY;
-ALTER TABLE attendance_shifts ENABLE ROW LEVEL SECURITY;
-ALTER TABLE event_linkage_rules ENABLE ROW LEVEL SECURITY;
-ALTER TABLE acs_attendance_events ENABLE ROW LEVEL SECURITY;
-ALTER TABLE api_clients ENABLE ROW LEVEL SECURITY;
-
--- Application connections set `SET LOCAL app.current_org_id = '<uuid>';` inside each request transaction
-CREATE POLICY org_isolation_devices ON devices
-    USING (org_id::text = current_setting('app.current_org_id', true));
-CREATE POLICY org_isolation_persons ON persons
-    USING (org_id::text = current_setting('app.current_org_id', true));
-CREATE POLICY org_isolation_events ON acs_attendance_events
-    USING (org_id::text = current_setting('app.current_org_id', true));
+CREATE TABLE IF NOT EXISTS audit_logs (
+    seq_id          BIGINT AUTO_INCREMENT PRIMARY KEY,
+    org_id          CHAR(36) NULL,
+    actor_user_id   CHAR(36) NULL,
+    actor_ip        VARCHAR(64) NOT NULL DEFAULT '',
+    action          VARCHAR(96) NOT NULL,
+    target_ref      VARCHAR(160) NOT NULL DEFAULT '',
+    outcome         ENUM('success', 'denied', 'error') NOT NULL,
+    details_json    JSON NOT NULL,
+    prev_hash       CHAR(64) NOT NULL,
+    entry_hash      CHAR(64) NOT NULL UNIQUE,
+    created_at      DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    INDEX idx_audit_org_time (org_id, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
