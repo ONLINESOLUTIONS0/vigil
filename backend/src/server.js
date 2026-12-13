@@ -120,6 +120,7 @@ export async function createVigilPortalApp({
   stunPort = Number(process.env.STUN_PORT || 3478),
   sipPort = Number(process.env.SIP_PORT || 5060),
   host = process.env.HOST || "127.0.0.1",
+  gatewayHost = process.env.GATEWAY_HOST || host,
   enableGateways = true,
   sendOtpHook = null,
 } = {}) {
@@ -618,9 +619,9 @@ export async function createVigilPortalApp({
     let gwPorts = { isupCmsPort: null, isupAmsPort: null, stunPort: null, sipPort: null };
     if (enableGateways) {
       const [isupRes, stunBound, sipBound] = await Promise.all([
-        isupGateway.start({ cmsPort: isupCmsPort, amsPort: isupAmsPort, host }),
-        p2p.startStunServer(stunPort, host),
-        vdpSip.start(sipPort, host),
+        isupGateway.start({ cmsPort: isupCmsPort, amsPort: isupAmsPort, host: gatewayHost }),
+        p2p.startStunServer(stunPort, gatewayHost),
+        vdpSip.start(sipPort, gatewayHost),
       ]);
       gwPorts = { isupCmsPort: isupRes.cmsPort, isupAmsPort: isupRes.amsPort, stunPort: stunBound, sipPort: sipBound };
     }
