@@ -105,9 +105,17 @@
             <button type="submit" class="btn primary">Register Device</button>
           </form>
           <div class="card stack">
-            <h3>QR Claim &amp; Single-Use Onboarding</h3>
+            <h3>Hikvision-Style Quick Bind &amp; Pairing</h3>
+            <form id="claimNvrForm" class="stack">
+              <label>NVR Device UID <input name="device_uid" required placeholder="VGL-XXXXXXXX" /></label>
+              <label>Verification Code <input name="verify_code" required placeholder="8-char Verification Code" /></label>
+              <label>Site Name (Optional) <input name="site_name" placeholder="Head Office NVR" /></label>
+              <button type="submit" class="btn primary">Bind Online NVR</button>
+            </form>
+            <div id="claimResult" class="small muted"></div>
+            <hr />
             <form id="pairingTokenForm" class="stack">
-              <label>Target Category
+              <label>Or Mint Claim Code (For Portal Entry)
                 <select name="category">
                   <option value="nvr">NVR</option>
                   <option value="access_controller">Access Controller</option>

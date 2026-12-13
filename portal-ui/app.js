@@ -91,10 +91,32 @@ async function refreshAll() {
     kpiWrap.appendChild(box);
   }
 
-  renderTable($("devicesTable"), ["UID", "Category", "Protocol", "Online", "Hardware ID"], devs.devices.map((d) => ({
-    raw: d,
-    cells: [d.device_uid, d.device_category, d.protocol, d.online ? "Online" : "Offline", d.hardware_id || "-"],
-  })));
+  renderTable(
+    $("devicesTable"),
+    ["UID", "Category", "Protocol", "Online", "Claim Status", "Hardware ID"],
+    devs.devices.map((d) => ({
+      raw: d,
+      cells: [
+        d.device_uid,
+        d.device_category,
+        d.protocol,
+        d.online ? "Online" : "Offline",
+        d.claim_status === "unclaimed" ? "Unclaimed (Ready)" : "Bound",
+        d.hardware_id || "-",
+      ],
+    })),
+    (d) => {
+      if (d.claim_status === "unclaimed") return null;
+      const b = document.createElement("button");
+      b.className = "btn secondary sm";
+      b.textContent = "Unbind";
+      b.addEventListener("click", async () => {
+        await api("/api/v1/devices/unbind", { method: "POST", body: { device_uid: d.device_uid } });
+        await refreshAll();
+      });
+      return b;
+    }
+  );
 
   const devSel = $("doorDeviceSelect");
   devSel.textContent = "";
@@ -233,6 +255,20 @@ $("registerDeviceForm").addEventListener("submit", async (e) => {
   await api("/api/v1/devices", { method: "POST", body: Object.fromEntries(fd) });
   e.target.reset();
   await refreshAll();
+});
+
+$("claimNvrForm")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const statusEl = $("claimResult");
+  try {
+    const fd = new FormData(e.target);
+    const res = await api("/api/v1/devices/claim", { method: "POST", body: Object.fromEntries(fd) });
+    statusEl.textContent = `Bound ${res.device?.device_uid || "NVR"} successfully!`;
+    e.target.reset();
+    await refreshAll();
+  } catch (err) {
+    statusEl.textContent = err.message;
+  }
 });
 
 $("pairingTokenForm").addEventListener("submit", async (e) => {

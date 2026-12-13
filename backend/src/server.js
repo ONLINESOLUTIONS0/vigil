@@ -59,7 +59,7 @@ function parseCookies(req) {
   return out;
 }
 
-function readJsonBody(req, maxBytes = 2_097_152) {
+function readRawBody(req, maxBytes = 4_194_304) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
@@ -72,16 +72,20 @@ function readJsonBody(req, maxBytes = 2_097_152) {
       }
       chunks.push(c);
     });
-    req.on("end", () => {
-      const raw = Buffer.concat(chunks).toString("utf8");
-      if (!raw.trim()) return resolve({ parsed: {}, raw });
-      try {
-        resolve({ parsed: JSON.parse(raw), raw });
-      } catch {
-        reject(new Error("Invalid JSON payload"));
-      }
-    });
+    req.on("end", () => resolve(Buffer.concat(chunks)));
     req.on("error", reject);
+  });
+}
+
+function readJsonBody(req, maxBytes = 2_097_152) {
+  return readRawBody(req, maxBytes).then((buf) => {
+    const raw = buf.toString("utf8");
+    if (!raw.trim()) return { parsed: {}, raw };
+    try {
+      return { parsed: JSON.parse(raw), raw };
+    } catch {
+      throw new Error("Invalid JSON payload");
+    }
   });
 }
 
@@ -133,7 +137,13 @@ export async function createVigilPortalApp({
 
   const iam = createIamService({ store, secrets, sendOtpHook });
   const licensing = createLicensingService({ store, secrets });
-  const deviceFleet = createDeviceFleetService({ store, licensing });
+  let p2p;
+  const deviceFleet = createDeviceFleetService({
+    store,
+    licensing,
+    secrets,
+    onDeviceEvent: (uid, ev) => p2p?.pushEventToNvr(uid, ev),
+  });
 
   let accessControl;
   const isupGateway = createIsup5Gateway({
@@ -162,7 +172,7 @@ export async function createVigilPortalApp({
 
   accessControl = createAccessControlService({ store, deviceFleet, isupGateway });
   const attendance = createAttendanceService({ store });
-  const p2p = createP2pService({ store, secrets, deviceFleet, stunPort });
+  p2p = createP2pService({ store, secrets, deviceFleet, stunPort });
   const vdpSip = createVdpSipGateway({
     store,
     onDoorUnlockRequest: (actor, doorId, meta, ip) => accessControl.remoteUnlockDoor(actor, doorId, meta, ip),
@@ -211,6 +221,59 @@ export async function createVigilPortalApp({
     }
   }
 
+  const PUBLIC_ROLE_MAP = {
+    super_admin: "Admin",
+    partner_admin: "Admin",
+    org_owner: "Admin",
+    operator: "Operator",
+    viewer: "Viewer",
+  };
+
+  async function forwardOverNvrRelay(req, res, devUid, subPath, bodyBuf, userObj, aclObj = null) {
+    const dev = store.state.devices.find((d) => d.device_uid === String(devUid || "").toUpperCase());
+    if (!dev || dev.telemetry_json?.claim_status === "unclaimed") {
+      return sendJson(req, res, 404, { error: "Device not found or unclaimed." });
+    }
+    const lic = store.state.licenses.find((l) => l.device_id === dev.id && l.license_mode === "online_jwt");
+    if (lic && lic.status !== "active") {
+      return sendJson(req, res, 403, { error: `Device license is ${lic.status}.`, licenseBlocked: true, licenseStatus: lic.status });
+    }
+    const fwdHeaders = {};
+    for (const [k, v] of Object.entries(req.headers)) {
+      const lk = k.toLowerCase();
+      if (["host", "connection", "content-length", "transfer-encoding", "keep-alive", "cookie", "authorization"].includes(lk) || lk.startsWith("x-vigil-")) {
+        continue;
+      }
+      if (typeof v === "string") fwdHeaders[lk] = v;
+    }
+    const vigilUser = {
+      email: userObj.email,
+      name: userObj.full_name || userObj.name || userObj.email,
+      role: PUBLIC_ROLE_MAP[userObj.role] || "Viewer",
+      acl: aclObj,
+    };
+    try {
+      const reply = await p2p.proxyHttpOverUplink(dev.device_uid, {
+        method: req.method,
+        subPath,
+        headers: fwdHeaders,
+        bodyBuf,
+        vigilUser,
+      });
+      const outHdrs = { ...buildSecurityHeaders(req), "Cache-Control": "no-store" };
+      for (const [hk, hv] of Object.entries(reply.headers || {})) {
+        const lhk = hk.toLowerCase();
+        if (["content-type", "content-disposition", "accept-ranges", "content-range", "location"].includes(lhk) && hv !== undefined) {
+          outHdrs[hk] = String(hv);
+        }
+      }
+      res.writeHead(reply.status || 200, outHdrs);
+      res.end(reply.body || Buffer.alloc(0));
+    } catch (err) {
+      return sendJson(req, res, 502, { error: err.message || "NVR relay unreachable." });
+    }
+  }
+
   async function requestHandler(req, res) {
     const reqUrl = new URL(req.url, `http://${req.headers.host || "localhost"}`);
     const pathname = reqUrl.pathname;
@@ -235,6 +298,74 @@ export async function createVigilPortalApp({
         res.writeHead(200, { ...buildSecurityHeaders(req), "Content-Type": "text/plain; charset=utf-8" });
         res.end(secrets.license.publicKeyPem);
         return;
+      }
+      if (req.method === "GET" && pathname === "/api/public/company-profile") {
+        const cp = store.state.company_profile || {};
+        return sendJson(req, res, 200, {
+          ok: true,
+          profile: {
+            company_name: cp.name || "Vigil Security Systems",
+            tagline: cp.tagline || "Unified Physical Security & Control Plane",
+            about_text: cp.tagline || "Vigil Portal — Enterprise VMS, Access Control & Remote Surveillance",
+            support_phone: cp.supportPhone || "",
+            support_email: cp.supportEmail || "",
+            website: cp.website || "https://vigil.absnet.in",
+            support_hours: "Mon-Sat · 9:30 AM - 6:30 PM",
+          },
+        });
+      }
+
+      // Scoped 15-minute HLS/media stream relay endpoint (supports relative media_kit / HLS segment URLs)
+      if (pathname.startsWith("/api/nvr/r/")) {
+        const rest = pathname.slice("/api/nvr/r/".length);
+        const slashIdx = rest.indexOf("/");
+        const relaySid = slashIdx === -1 ? rest : rest.slice(0, slashIdx);
+        const rawSub = slashIdx === -1 ? "/" : rest.slice(slashIdx);
+        const sess = p2p.resolveRelaySession(relaySid);
+        if (!sess) return sendJson(req, res, 401, { error: "Relay stream session expired or invalid." });
+        const dev = store.state.devices.find((d) => d.id === sess.devId);
+        if (!dev || !deviceFleet.userHasDevicePermission(sess.user, dev, "can_live")) {
+          return sendJson(req, res, 403, { error: "Stream access denied." });
+        }
+        const safeMediaPath =
+          rawSub.startsWith("/mtx/hls/") ||
+          rawSub.startsWith("/api/streams/") ||
+          rawSub === "/api/cameras" ||
+          rawSub.startsWith("/api/cameras/") && rawSub.endsWith("/thumb") ||
+          rawSub.startsWith("/api/recordings/stream") ||
+          rawSub.startsWith("/api/recordings/download") ||
+          rawSub.startsWith("/api/snapshots");
+        if (!safeMediaPath) {
+          return sendJson(req, res, 403, { error: "Stream relay path not permitted." });
+        }
+        const rawBuf = ["POST", "PUT", "PATCH"].includes(req.method) ? await readRawBody(req) : Buffer.alloc(0);
+        return forwardOverNvrRelay(req, res, sess.deviceUid, `${rawSub}${reqUrl.search}`, rawBuf, sess.user, sess.acl);
+      }
+
+      // Authenticated full NVR reverse relay over WSS uplink (/api/nvr/relay/:deviceUid/*)
+      if (pathname.startsWith("/api/nvr/relay/")) {
+        const auth = authenticateRequest(req);
+        if (!auth) return sendJson(req, res, 401, { error: "Authentication required." });
+        const rest = pathname.slice("/api/nvr/relay/".length);
+        const slashIdx = rest.indexOf("/");
+        const targetUid = decodeURIComponent(slashIdx === -1 ? rest : rest.slice(0, slashIdx)).toUpperCase();
+        const rawSub = slashIdx === -1 ? "/api/health" : rest.slice(slashIdx);
+        const dev = store.state.devices.find((d) => d.device_uid === targetUid);
+        if (!dev || dev.telemetry_json?.claim_status === "unclaimed") {
+          return sendJson(req, res, 404, { error: "Device not found or unclaimed." });
+        }
+        if (!deviceFleet.userHasDevicePermission(auth.user, dev, "can_live")) {
+          return sendJson(req, res, 403, { error: "Relay access denied for this NVR." });
+        }
+        const nowMs = Date.now();
+        const shareRec = store.assertRecordScope(dev, auth.user)
+          ? null
+          : store.state.resource_shares.find((s) => s.device_id === dev.id && s.grantee_user_id === auth.user.id && !s.revoked_at && Date.parse(s.expires_at) > nowMs);
+        const acl = shareRec
+          ? { allowed_channels: shareRec.allowed_channels || ["*"], can_playback: Boolean(shareRec.can_playback), can_ptz: Boolean(shareRec.can_ptz), can_export: Boolean(shareRec.can_export) }
+          : null;
+        const rawBuf = ["POST", "PUT", "PATCH"].includes(req.method) ? await readRawBody(req) : Buffer.alloc(0);
+        return forwardOverNvrRelay(req, res, targetUid, `${rawSub}${reqUrl.search}`, rawBuf, auth.user, acl);
       }
 
       // Parse JSON body when applicable
@@ -280,10 +411,18 @@ export async function createVigilPortalApp({
         return sendJson(req, res, 200, { ok: true, triggeredLinkages: triggered.length });
       }
 
-      // Legacy hardened NVR/VMS compatibility routes (/api/nvr/*)
+      // Legacy hardened NVR/VMS & Hikvision Auto-Bind compatibility routes (/api/nvr/*)
       if (req.method === "POST" && pathname === "/api/nvr/activate") {
         const r = deviceFleet.activateNvrCompat(body, ip);
         return sendJson(req, res, r.status, r.status === 200 ? r.data : { detail: r.error });
+      }
+      if (req.method === "POST" && pathname === "/api/nvr/auto-register") {
+        const r = deviceFleet.autoRegisterNvr(body, ip);
+        return sendJson(req, res, r.status, r.status === 200 ? r.data : { detail: r.error, error: r.error });
+      }
+      if (req.method === "POST" && pathname === "/api/nvr/unbind") {
+        const r = deviceFleet.unbindDevice(body, null, ip);
+        return sendJson(req, res, r.status, r.status === 200 ? r.data : { detail: r.error, error: r.error });
       }
       if (req.method === "POST" && pathname === "/api/nvr/heartbeat") {
         const r = deviceFleet.heartbeatNvrCompat(body);
@@ -292,6 +431,22 @@ export async function createVigilPortalApp({
       if (req.method === "POST" && pathname === "/api/nvr/backup") {
         const r = deviceFleet.uploadBackupCompat(body);
         return sendJson(req, res, r.status, r.status === 200 ? r.data : { detail: r.error });
+      }
+      if (req.method === "POST" && pathname === "/api/nvr/mobile/verify-device") {
+        const r = deviceFleet.verifyMobileDeviceSession(iam, body);
+        return sendJson(req, res, r.status, r.status === 200 ? r.data : { detail: r.error, error: r.error });
+      }
+      if (req.method === "GET" && pathname === "/api/nvr/mobile/version") {
+        const rel = store.state.ota_releases.find((x) => x.component === "mobile");
+        return sendJson(req, res, 200, {
+          ok: true,
+          channel: "app",
+          latest_version: rel?.version || "1.0.42",
+          build_number: rel ? 99 : 43,
+          force_update: false,
+          download_url: rel?.download_url || "",
+          release_notes: rel?.notes || "Vigil Portal & WeiLink NVR Integration",
+        });
       }
       if (req.method === "POST" && pathname === "/api/nvr/command-result") {
         const cmd = store.state.device_commands.find((c) => c.id === body.command_id);
@@ -326,9 +481,57 @@ export async function createVigilPortalApp({
       }
 
       // Public Authentication Routes (rate-limited)
-      if (pathname.startsWith("/api/v1/auth/")) {
-        const rl = authRateLimit(ip);
-        if (!rl.allowed) return sendJson(req, res, 429, { error: "Rate limit exceeded. Try again shortly." });
+      if (pathname.startsWith("/api/v1/auth/") || pathname.startsWith("/api/nvr/mobile/")) {
+        if (["/api/nvr/mobile/login", "/api/nvr/mobile/register", "/api/nvr/mobile/forgot-password", "/api/nvr/mobile/reset-password"].includes(pathname) || pathname.startsWith("/api/v1/auth/")) {
+          const rl = authRateLimit(ip);
+          if (!rl.allowed) return sendJson(req, res, 429, { error: "Rate limit exceeded. Try again shortly.", detail: "Rate limit exceeded. Try again shortly." });
+        }
+      }
+      if (req.method === "POST" && pathname === "/api/nvr/mobile/login") {
+        const r = iam.login({ email: body.email, password: body.password, totpCode: body.totp_code || body.totpCode || "", deviceLabel: "mobile" }, ip);
+        if (r.status !== 200) return sendJson(req, res, r.status, { error: r.error, detail: r.error });
+        if (r.data?.mfaRequired) {
+          return sendJson(req, res, 403, { error: "MFA TOTP code required.", detail: "MFA TOTP code required.", mfa_required: true, challenge_token: r.data.challengeToken });
+        }
+        const mobProf = iam.getMobileProfile(r.data.user);
+        const devices = deviceFleet.listMobileDevices(r.data.user, mobProf, p2p.isNvrUplinkConnected);
+        return sendJson(req, res, 200, {
+          ok: true,
+          token: r.data.accessToken,
+          refresh_token: r.data.refreshToken,
+          user: { id: r.data.user.id, email: r.data.user.email, name: r.data.user.full_name, role: r.data.user.role, org_id: r.data.user.org_id },
+          user_config: mobProf,
+          devices,
+        });
+      }
+      if (req.method === "POST" && pathname === "/api/nvr/mobile/register") {
+        const r = iam.registerMobileAccount({ email: body.email, name: body.name, fullName: body.fullName, password: body.password, otp: body.otp, orgName: body.org_name || body.orgName }, ip);
+        if (r.status >= 400) return sendJson(req, res, r.status, { error: r.error, detail: r.error });
+        if (r.data?.pendingVerification || r.data?.pending_verification) {
+          return sendJson(req, res, 202, {
+            ok: true,
+            pending_verification: true,
+            email: r.data.email,
+            detail: "Enter the 6-digit verification OTP sent to your email.",
+            ...(r.data.devOtp ? { dev_otp: r.data.devOtp } : {}),
+          });
+        }
+        return sendJson(req, res, 201, {
+          ok: true,
+          token: r.data.accessToken,
+          refresh_token: r.data.refreshToken,
+          user: { id: r.data.user.id, email: r.data.user.email, name: r.data.user.full_name, role: r.data.user.role, org_id: r.data.user.org_id },
+          user_config: { selected_device_uid: "", custom_names: {}, saved_nvrs: [] },
+          devices: [],
+        });
+      }
+      if (req.method === "POST" && pathname === "/api/nvr/mobile/forgot-password") {
+        const r = iam.requestPasswordReset({ email: body.email }, ip);
+        return sendJson(req, res, r.status, r.data || { error: r.error, detail: r.error });
+      }
+      if (req.method === "POST" && pathname === "/api/nvr/mobile/reset-password") {
+        const r = iam.resetPasswordWithOtp({ email: body.email, otp: body.otp, newPassword: body.new_password || body.newPassword }, ip);
+        return sendJson(req, res, r.status, r.data || { error: r.error, detail: r.error });
       }
       if (req.method === "POST" && pathname === "/api/v1/auth/register") {
         const r = iam.startRegistration(body, ip);
@@ -437,6 +640,56 @@ export async function createVigilPortalApp({
       if (req.method === "POST" && pathname === "/api/v1/devices/pairing-token") {
         const r = deviceFleet.createPairingToken(actor, { ...body, orgId: body.orgId || actingOrgHdr }, ip);
         return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+      if (req.method === "POST" && pathname === "/api/v1/devices/claim") {
+        const r = deviceFleet.claimOrPairDeviceForUser(actor, body, ip, { iam, isUplinkFn: p2p.isNvrUplinkConnected });
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+      if (req.method === "POST" && pathname === "/api/v1/devices/unbind") {
+        const r = deviceFleet.unbindDevice(body, actor, ip);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+
+      // Mobile App Authenticated Control Plane Routes (/api/nvr/mobile/*)
+      if (req.method === "GET" && pathname === "/api/nvr/mobile/devices") {
+        const userConfig = iam.getMobileProfile(actor);
+        const devices = deviceFleet.listMobileDevices(actor, userConfig, p2p.isNvrUplinkConnected);
+        return sendJson(req, res, 200, { ok: true, devices, user_config: userConfig });
+      }
+      if (req.method === "POST" && pathname === "/api/nvr/mobile/pair") {
+        const r = deviceFleet.claimOrPairDeviceForUser(actor, body, ip, { iam, isUplinkFn: p2p.isNvrUplinkConnected });
+        return sendJson(req, res, r.status, r.data || { error: r.error, detail: r.error });
+      }
+      if (req.method === "POST" && pathname === "/api/nvr/mobile/unbind") {
+        const r = deviceFleet.unbindDevice(body, actor, ip);
+        return sendJson(req, res, r.status, r.data || { error: r.error, detail: r.error });
+      }
+      if (req.method === "GET" && pathname === "/api/nvr/mobile/profile-sync") {
+        return sendJson(req, res, 200, { ok: true, user_config: iam.getMobileProfile(actor) });
+      }
+      if (req.method === "PUT" && pathname === "/api/nvr/mobile/profile-sync") {
+        const prof = iam.updateMobileProfile(actor, body);
+        return sendJson(req, res, 200, { ok: true, user_config: prof });
+      }
+      if (req.method === "GET" && pathname === "/api/nvr/mobile/shares") {
+        const shares = store.filterByScope(store.state.resource_shares, actor, actingOrgHdr).filter((s) => !s.revoked_at);
+        return sendJson(req, res, 200, { ok: true, shares });
+      }
+      if (req.method === "POST" && pathname === "/api/nvr/mobile/shares") {
+        const r = deviceFleet.createResourceShare(actor, body, ip);
+        return sendJson(req, res, r.status, r.data || { error: r.error, detail: r.error });
+      }
+      if (req.method === "DELETE" && pathname.startsWith("/api/nvr/mobile/shares/")) {
+        const sid = decodeURIComponent(pathname.slice("/api/nvr/mobile/shares/".length));
+        const r = deviceFleet.revokeResourceShare(actor, sid, ip);
+        return sendJson(req, res, r.status, r.data || { error: r.error, detail: r.error });
+      }
+      if (req.method === "POST" && pathname === "/api/nvr/mobile/p2p-bootstrap") {
+        const proto = String(req.headers["x-forwarded-proto"] || (req.socket?.encrypted ? "https" : "http")).split(",")[0].trim();
+        const hostHdr = String(req.headers["x-forwarded-host"] || req.headers.host || process.env.VIGIL_PUBLIC_HOST || "vigil.absnet.in").split(",")[0].trim();
+        const publicBaseUrl = `${proto}://${hostHdr}`;
+        const r = p2p.bootstrapMobileP2p(actor, { deviceUid: body.device_uid, verificationCode: body.verification_code || "" }, ip, { publicBaseUrl });
+        return sendJson(req, res, r.status, r.data || { error: r.error, detail: r.error });
       }
       if (req.method === "GET" && pathname === "/api/v1/shares") {
         const list = store.filterByScope(store.state.resource_shares, actor, actingOrgHdr);

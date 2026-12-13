@@ -163,6 +163,7 @@ export function createIamService({ store, secrets, sendOtpHook = null }) {
     }
     const user = store.state.portal_users.find((u) => u.id === challenge.user_id);
     if (!user) return { status: 404, error: "User not found." };
+    if (user.status !== "pending_verification") return { status: 400, error: "Registration challenge is no longer pending." };
     user.status = "active";
     store.state.otp_challenges = store.state.otp_challenges.filter((c) => c.id !== challenge.id);
     store.markDirty("portal_users");
@@ -461,12 +462,201 @@ export function createIamService({ store, secrets, sendOtpHook = null }) {
     return { status: 201, data: { grant } };
   }
 
+  function registerMobileAccount({ email, name, fullName, password, otp, orgName }, ip = "") {
+    if (otp) {
+      return verifyRegistrationOtp({ email, otp }, ip);
+    }
+    const cleanEmail = String(email || "").trim().toLowerCase();
+    const cleanName = String(name || fullName || "").trim() || cleanEmail.split("@")[0];
+    const cleanOrg = String(orgName || "").trim() || `${cleanName}'s Organization`;
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      return { status: 400, error: "Valid email address is required." };
+    }
+    const pwCheck = validatePasswordStrength(password);
+    if (!pwCheck.ok) return { status: 400, error: pwCheck.error };
+
+    if (store.state.portal_users.some((u) => u.email === cleanEmail)) {
+      return { status: 409, error: "An account with this email already exists." };
+    }
+
+    const requireOtp = Boolean(sendOtpHook) || process.env.VIGIL_MOBILE_REQUIRE_OTP === "1";
+    if (requireOtp) {
+      return startRegistration({ email: cleanEmail, fullName: cleanName, password, orgName: cleanOrg }, ip);
+    }
+
+    const orgId = crypto.randomUUID();
+    const slugBase = cleanOrg.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 32) || "org";
+    const org = {
+      id: orgId,
+      parent_org_id: null,
+      org_type: "customer",
+      slug: `${slugBase}-${crypto.randomBytes(3).toString("hex")}`,
+      name: cleanOrg,
+      branding_json: {},
+      status: "active",
+      created_at: new Date().toISOString(),
+    };
+    const user = {
+      id: crypto.randomUUID(),
+      org_id: orgId,
+      email: cleanEmail,
+      full_name: cleanName,
+      password_hash: hashPassword(password),
+      role: "org_owner",
+      mfa_enabled: false,
+      mfa_secret_enc: "",
+      mfa_last_step: -1,
+      must_change_password: false,
+      failed_attempts: 0,
+      locked_until: null,
+      status: "active",
+      created_at: new Date().toISOString(),
+    };
+    store.state.organizations.push(org);
+    store.state.portal_users.push(user);
+    store.markDirty("organizations");
+    store.markDirty("portal_users");
+
+    appendAuditEntry(store, {
+      orgId,
+      actorUserId: user.id,
+      actorEmail: cleanEmail,
+      actorIp: ip,
+      action: "user_register_mobile",
+      targetRef: user.id,
+      outcome: "success",
+    });
+    const tokens = issueSessionTokens(user, "mobile");
+    return { status: 201, data: { ok: true, user: sanitizeUser(user), ...tokens } };
+  }
+
+  function requestPasswordReset({ email }, ip = "") {
+    const cleanEmail = String(email || "").trim().toLowerCase();
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      return { status: 400, error: "Valid email address is required." };
+    }
+    const requireDelivery = !sendOtpHook && process.env.VIGIL_EXPOSE_TEST_OTP !== "1";
+    if (requireDelivery) {
+      return { status: 503, error: "Email OTP delivery is not configured on this portal. Contact your administrator." };
+    }
+    const user = store.state.portal_users.find((u) => u.email === cleanEmail && u.status === "active");
+    if (!user) {
+      return { status: 200, data: { ok: true, message: "If an account exists, a 6-digit OTP has been sent." } };
+    }
+    const otpCode = String(crypto.randomInt(100000, 999999));
+    store.state.otp_challenges = store.state.otp_challenges.filter((c) => c.email !== cleanEmail);
+    store.state.otp_challenges.push({
+      id: crypto.randomUUID(),
+      email: cleanEmail,
+      user_id: user.id,
+      otp_hash: sha256Hex(otpCode),
+      attempts: 0,
+      expires_at: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
+    });
+    store.markDirty("otp_challenges");
+    if (sendOtpHook) Promise.resolve(sendOtpHook(cleanEmail, otpCode, "reset")).catch(() => {});
+    appendAuditEntry(store, { orgId: user.org_id, actorUserId: user.id, actorEmail: cleanEmail, actorIp: ip, action: "password_reset_otp_request", targetRef: user.id, outcome: "success" });
+    return {
+      status: 200,
+      data: {
+        ok: true,
+        message: "If an account exists, a 6-digit OTP has been sent.",
+        ...(process.env.VIGIL_EXPOSE_TEST_OTP === "1" ? { devOtp: otpCode } : {}),
+      },
+    };
+  }
+
+  function resetPasswordWithOtp({ email, otp, newPassword }, ip = "") {
+    const cleanEmail = String(email || "").trim().toLowerCase();
+    const check = validatePasswordStrength(newPassword);
+    if (!check.ok) return { status: 400, error: check.error };
+    const challenge = store.state.otp_challenges.find((c) => c.email === cleanEmail);
+    if (!challenge) return { status: 400, error: "No pending reset challenge found." };
+    if (Date.now() > Date.parse(challenge.expires_at)) return { status: 400, error: "OTP has expired." };
+    challenge.attempts += 1;
+    if (challenge.attempts > 5) {
+      store.markDirty("otp_challenges");
+      return { status: 429, error: "Too many OTP attempts." };
+    }
+    if (!timingSafeEqualStr(sha256Hex(String(otp || "").trim()), challenge.otp_hash)) {
+      store.markDirty("otp_challenges");
+      return { status: 400, error: "Invalid OTP code." };
+    }
+    const user = store.state.portal_users.find((u) => u.id === challenge.user_id);
+    if (!user) return { status: 404, error: "User not found." };
+    user.password_hash = hashPassword(newPassword);
+    user.failed_attempts = 0;
+    user.locked_until = null;
+    for (const rt of store.state.refresh_tokens) {
+      if (rt.user_id === user.id && !rt.revoked_at) rt.revoked_at = new Date().toISOString();
+    }
+    store.state.otp_challenges = store.state.otp_challenges.filter((c) => c.id !== challenge.id);
+    store.markDirty("portal_users");
+    store.markDirty("refresh_tokens");
+    store.markDirty("otp_challenges");
+    appendAuditEntry(store, { orgId: user.org_id, actorUserId: user.id, actorEmail: user.email, actorIp: ip, action: "password_reset_otp", targetRef: user.id, outcome: "success" });
+    return { status: 200, data: { ok: true, message: "Password updated successfully." } };
+  }
+
+  function getMobileProfile(user) {
+    const org = store.state.organizations.find((o) => o.id === user?.org_id);
+    const prof = org?.branding_json?.mobile_profiles?.[user?.id];
+    return {
+      selected_device_uid: String(prof?.selected_device_uid || ""),
+      custom_names: prof?.custom_names && typeof prof.custom_names === "object" ? prof.custom_names : {},
+      saved_nvrs: Array.isArray(prof?.saved_nvrs) ? prof.saved_nvrs : [],
+    };
+  }
+
+  function updateMobileProfile(user, { selected_device_uid, custom_names, saved_nvrs } = {}) {
+    const org = store.state.organizations.find((o) => o.id === user?.org_id);
+    if (!org) return getMobileProfile(user);
+    if (!org.branding_json || typeof org.branding_json !== "object") org.branding_json = {};
+    if (!org.branding_json.mobile_profiles || typeof org.branding_json.mobile_profiles !== "object") {
+      org.branding_json.mobile_profiles = {};
+    }
+    const prev = getMobileProfile(user);
+    const nextNames = {};
+    if (custom_names && typeof custom_names === "object") {
+      let count = 0;
+      for (const [k, v] of Object.entries(custom_names)) {
+        if (count++ >= 100) break;
+        const ks = String(k || "").trim().slice(0, 64);
+        const vs = String(v || "").trim().slice(0, 96);
+        if (ks && vs) nextNames[ks] = vs;
+      }
+    }
+    const nextSaved = Array.isArray(saved_nvrs)
+      ? saved_nvrs.slice(0, 25).map((d) => ({
+          device_uid: String(d?.device_uid || "").trim().toUpperCase().slice(0, 64),
+          site_name: String(d?.site_name || d?.site || "WeiLink NVR").trim().slice(0, 120),
+          lan_ip: String(d?.lan_ip || "").trim().slice(0, 64),
+          vpn_ip: String(d?.vpn_ip || "").trim().slice(0, 64),
+          web_port: Number(d?.web_port || d?.port || 3443),
+          standalone: Boolean(d?.standalone),
+        })).filter((d) => d.device_uid || d.lan_ip)
+      : prev.saved_nvrs;
+    org.branding_json.mobile_profiles[user.id] = {
+      selected_device_uid: selected_device_uid !== undefined ? String(selected_device_uid || "").trim().slice(0, 64) : prev.selected_device_uid,
+      custom_names: custom_names !== undefined ? nextNames : prev.custom_names,
+      saved_nvrs: nextSaved,
+      updated_at: new Date().toISOString(),
+    };
+    store.markDirty("organizations");
+    return getMobileProfile(user);
+  }
+
   return {
     sanitizeUser,
     issueSessionTokens,
     authenticateAccessJwt,
     startRegistration,
     verifyRegistrationOtp,
+    registerMobileAccount,
+    requestPasswordReset,
+    resetPasswordWithOtp,
+    getMobileProfile,
+    updateMobileProfile,
     login,
     verifyMfaChallenge,
     beginMfaSetup,

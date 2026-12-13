@@ -278,7 +278,7 @@ export async function createMysqlAdapter({
         await conn.execute(
           `INSERT INTO devices (id, org_id, site_id, parent_device_id, device_uid, hardware_id, device_category, protocol, firmware_version, uplink_mode, stream_enc_hash, isup_key_hash, online, lan_ip, vpn_ip, web_port, last_heartbeat_at, telemetry_json, created_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-           ON DUPLICATE KEY UPDATE online=VALUES(online), lan_ip=VALUES(lan_ip), vpn_ip=VALUES(vpn_ip), web_port=VALUES(web_port), last_heartbeat_at=VALUES(last_heartbeat_at), telemetry_json=VALUES(telemetry_json), hardware_id=VALUES(hardware_id)`,
+           ON DUPLICATE KEY UPDATE org_id=VALUES(org_id), site_id=VALUES(site_id), uplink_mode=VALUES(uplink_mode), firmware_version=VALUES(firmware_version), stream_enc_hash=VALUES(stream_enc_hash), online=VALUES(online), lan_ip=VALUES(lan_ip), vpn_ip=VALUES(vpn_ip), web_port=VALUES(web_port), last_heartbeat_at=VALUES(last_heartbeat_at), telemetry_json=VALUES(telemetry_json), hardware_id=VALUES(hardware_id)`,
           [
             r.id, r.org_id, r.site_id ?? null, r.parent_device_id ?? null, r.device_uid, r.hardware_id || "",
             r.device_category, r.protocol, r.firmware_version || "1.0.0", r.uplink_mode || "p2p",

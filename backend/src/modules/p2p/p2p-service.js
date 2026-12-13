@@ -13,7 +13,9 @@ const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 export function createP2pService({ store, secrets, deviceFleet, stunHost = "127.0.0.1", stunPort = 0 }) {
   let stunSocket = null;
   let boundStunPort = stunPort;
-  const signalingRooms = new Map(); // sessionId -> Set<{ ws, role, orgId, deviceUid }>
+  const signalingRooms = new Map(); // sessionId -> Set<{ socket, claims }>
+  const nvrUplinks = new Map(); // deviceUid -> { socket, claims, connectedAt, pending: Map }
+  const relaySessions = new Map(); // relaySid -> { user, deviceUid, devId, orgId, acl, expiresAt }
 
   function issueTurnCredentials(deviceUid, ttlSec = 600) {
     const expiry = Math.floor(Date.now() / 1000) + ttlSec;
@@ -149,19 +151,210 @@ export function createP2pService({ store, secrets, deviceFleet, stunHost = "127.
       }
     }
     signalingRooms.clear();
+    for (const up of nvrUplinks.values()) {
+      for (const p of up.pending.values()) {
+        clearTimeout(p.timer);
+        p.reject(new Error("Portal shutting down"));
+      }
+      up.pending.clear();
+      try { up.socket.destroy(); } catch {}
+    }
+    nvrUplinks.clear();
+    relaySessions.clear();
+  }
+
+  function encodeWsFrame(opcode, payloadBuf) {
+    const payload = Buffer.isBuffer(payloadBuf) ? payloadBuf : Buffer.from(String(payloadBuf), "utf8");
+    const len = payload.length;
+    if (len < 126) {
+      return Buffer.concat([Buffer.from([0x80 | opcode, len]), payload]);
+    }
+    if (len <= 65535) {
+      const hdr = Buffer.alloc(4);
+      hdr[0] = 0x80 | opcode;
+      hdr[1] = 126;
+      hdr.writeUInt16BE(len, 2);
+      return Buffer.concat([hdr, payload]);
+    }
+    const hdr = Buffer.alloc(10);
+    hdr[0] = 0x80 | opcode;
+    hdr[1] = 127;
+    hdr.writeBigUInt64BE(BigInt(len), 2);
+    return Buffer.concat([hdr, payload]);
   }
 
   function encodeWsTextFrame(text) {
-    const payload = Buffer.from(String(text), "utf8");
-    const len = payload.length;
-    if (len < 126) {
-      return Buffer.concat([Buffer.from([0x81, len]), payload]);
+    return encodeWsFrame(0x1, Buffer.from(String(text), "utf8"));
+  }
+
+  function readWsFrames(buf, onFrame, onError) {
+    const MAX_FRAME = 16 * 1024 * 1024;
+    while (buf.length >= 2) {
+      const opcode = buf[0] & 0x0f;
+      const masked = Boolean(buf[1] & 0x80);
+      let len = buf[1] & 0x7f;
+      let offset = 2;
+      if (len === 126) {
+        if (buf.length < 4) break;
+        len = buf.readUInt16BE(2);
+        offset = 4;
+      } else if (len === 127) {
+        if (buf.length < 10) break;
+        const bigLen = buf.readBigUInt64BE(2);
+        if (bigLen > BigInt(MAX_FRAME)) {
+          onError(new Error("Frame too large"));
+          return Buffer.alloc(0);
+        }
+        len = Number(bigLen);
+        offset = 10;
+      }
+      const need = offset + (masked ? 4 : 0) + len;
+      if (buf.length < need) break;
+      const mask = masked ? buf.subarray(offset, offset + 4) : null;
+      const payload = Buffer.from(buf.subarray(offset + (masked ? 4 : 0), need));
+      buf = buf.subarray(need);
+      if (mask) {
+        for (let i = 0; i < payload.length; i++) payload[i] ^= mask[i % 4];
+      }
+      onFrame(opcode, payload);
     }
-    const hdr = Buffer.alloc(4);
-    hdr[0] = 0x81;
-    hdr[1] = 126;
-    hdr.writeUInt16BE(len, 2);
-    return Buffer.concat([hdr, payload]);
+    return buf;
+  }
+
+  function isNvrUplinkConnected(deviceUid) {
+    const key = String(deviceUid || "").trim().toUpperCase();
+    const up = nvrUplinks.get(key);
+    return Boolean(up && !up.socket.destroyed);
+  }
+
+  function pushEventToNvr(deviceUid, eventObj) {
+    const key = String(deviceUid || "").trim().toUpperCase();
+    const up = nvrUplinks.get(key);
+    if (!up || up.socket.destroyed) return false;
+    try {
+      up.socket.write(encodeWsTextFrame(JSON.stringify(eventObj)));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function proxyHttpOverUplink(deviceUid, { method = "GET", subPath = "/", headers = {}, bodyBuf = Buffer.alloc(0), vigilUser = null, timeoutMs = 20_000 }) {
+    const key = String(deviceUid || "").trim().toUpperCase();
+    const up = nvrUplinks.get(key);
+    if (!up || up.socket.destroyed) {
+      return Promise.reject(new Error(`NVR ${key} is not connected to Vigil Cloud relay uplink.`));
+    }
+    const reqId = crypto.randomUUID();
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        up.pending.delete(reqId);
+        reject(new Error("NVR relay request timed out"));
+      }, timeoutMs);
+      up.pending.set(reqId, { resolve, reject, timer });
+      try {
+        const msg = {
+          type: "http_req",
+          reqId,
+          method,
+          path: subPath,
+          headers,
+          bodyB64: bodyBuf.length ? bodyBuf.toString("base64") : "",
+          vigilUser,
+        };
+        up.socket.write(encodeWsTextFrame(JSON.stringify(msg)));
+      } catch (err) {
+        clearTimeout(timer);
+        up.pending.delete(reqId);
+        reject(err);
+      }
+    });
+  }
+
+  function mintRelaySession(actor, dev, acl = null) {
+    const now = Date.now();
+    for (const [k, v] of relaySessions.entries()) {
+      if (v.expiresAt <= now) relaySessions.delete(k);
+    }
+    if (relaySessions.size >= 1000) {
+      const oldest = relaySessions.keys().next().value;
+      if (oldest) relaySessions.delete(oldest);
+    }
+    const rsid = `rsid_${crypto.randomBytes(24).toString("base64url")}`;
+    relaySessions.set(rsid, {
+      rsid,
+      user: {
+        id: actor.id,
+        email: actor.email,
+        name: actor.full_name,
+        role: actor.role,
+        org_id: actor.org_id,
+      },
+      deviceUid: dev.device_uid,
+      devId: dev.id,
+      orgId: dev.org_id,
+      acl,
+      expiresAt: now + 15 * 60_000,
+    });
+    return rsid;
+  }
+
+  function resolveRelaySession(rsid) {
+    const sess = relaySessions.get(String(rsid || "").trim());
+    if (!sess) return null;
+    if (Date.now() > sess.expiresAt) {
+      relaySessions.delete(sess.rsid);
+      return null;
+    }
+    sess.expiresAt = Date.now() + 15 * 60_000;
+    return sess;
+  }
+
+  function bootstrapMobileP2p(actor, { deviceUid, verificationCode = "" }, ip = "", { publicBaseUrl = "" } = {}) {
+    const cleanUid = String(deviceUid || "").trim().toUpperCase();
+    const dev = store.state.devices.find((d) => d.device_uid === cleanUid);
+    if (!dev) return { status: 404, error: "Device not found." };
+    const perm = mintStreamTicket(actor, { deviceId: dev.id, channel: "1", mode: "live", verificationCode }, ip);
+    if (perm.status !== 200) return perm;
+
+    const nowMs = Date.now();
+    const shareRec = store.assertRecordScope(dev, actor)
+      ? null
+      : store.state.resource_shares.find((s) => s.device_id === dev.id && s.grantee_user_id === actor.id && !s.revoked_at && Date.parse(s.expires_at) > nowMs);
+    const acl = shareRec
+      ? {
+          allowed_channels: shareRec.allowed_channels || ["*"],
+          can_playback: Boolean(shareRec.can_playback),
+          can_ptz: Boolean(shareRec.can_ptz),
+          can_export: Boolean(shareRec.can_export),
+        }
+      : null;
+
+    const relaySid = mintRelaySession(actor, dev, acl);
+    const relayConnected = isNvrUplinkConnected(dev.device_uid);
+    const baseHttps = (publicBaseUrl || `https://${process.env.VIGIL_PUBLIC_HOST || "vigil.absnet.in"}`).replace(/\/+$/, "");
+    return {
+      status: 200,
+      data: {
+        ok: true,
+        mode: relayConnected ? "vigil_relay" : "vigil_p2p",
+        relay_connected: relayConnected,
+        control_url: baseHttps,
+        ws_url: `${baseHttps.replace(/^http/i, "ws")}/ws/p2p`,
+        relay_base_url: `${baseHttps}/api/nvr/relay/${encodeURIComponent(dev.device_uid)}`,
+        relay_stream_base: `${baseHttps}/api/nvr/r/${encodeURIComponent(relaySid)}`,
+        relay_sid: relaySid,
+        device_uid: dev.device_uid,
+        lan_ip: dev.lan_ip || "",
+        vpn_ip: dev.vpn_ip || "",
+        web_port: Number(dev.web_port || 3443),
+        scheme: dev.telemetry_json?.scheme || "https",
+        tls_fingerprint: dev.telemetry_json?.tls_fingerprint || "",
+        ticket: perm.data.ticket,
+        sessionId: perm.data.sessionId,
+        iceServers: perm.data.iceServers,
+      },
+    };
   }
 
   function handleWebSocketUpgrade(req, socket, headUrl) {
@@ -174,8 +367,13 @@ export function createP2pService({ store, secrets, deviceFleet, stunHost = "127.
     }
     let claims;
     try {
-      claims = verifyRs256Jwt(ticket, secrets.jwt.publicKeyPem, { expectedTyp: "p2p_ws" });
+      claims = verifyRs256Jwt(ticket, secrets.jwt.publicKeyPem);
     } catch {
+      socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
+      socket.destroy();
+      return;
+    }
+    if (claims.typ !== "p2p_ws" && claims.typ !== "nvr_uplink") {
       socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
       socket.destroy();
       return;
@@ -192,6 +390,72 @@ export function createP2pService({ store, secrets, deviceFleet, stunHost = "127.
       ].join("\r\n")
     );
 
+    if (claims.typ === "nvr_uplink") {
+      const devUid = String(claims.device_uid || "").trim().toUpperCase();
+      const prev = nvrUplinks.get(devUid);
+      if (prev && prev.socket !== socket) {
+        for (const p of prev.pending.values()) {
+          clearTimeout(p.timer);
+          p.reject(new Error("Superseded by newer NVR uplink"));
+        }
+        prev.pending.clear();
+        try { prev.socket.destroy(); } catch {}
+      }
+      const uplink = { socket, claims, devUid, connectedAt: Date.now(), pending: new Map() };
+      nvrUplinks.set(devUid, uplink);
+      const dev = store.state.devices.find((d) => d.device_uid === devUid);
+      if (dev) {
+        dev.online = true;
+        dev.last_heartbeat_at = new Date().toISOString();
+        store.markDirty("devices");
+      }
+
+      let buf = Buffer.alloc(0);
+      socket.on("data", (chunk) => {
+        buf = Buffer.concat([buf, chunk]);
+        buf = readWsFrames(
+          buf,
+          (opcode, payload) => {
+            if (opcode === 0x8) {
+              socket.end();
+              return;
+            }
+            if (opcode === 0x9) {
+              try { socket.write(encodeWsFrame(0xA, payload)); } catch {}
+              return;
+            }
+            if (opcode === 0x1 || opcode === 0x2) {
+              try {
+                const msg = JSON.parse(payload.toString("utf8"));
+                if (msg?.type === "http_res" && msg.reqId && uplink.pending.has(msg.reqId)) {
+                  const p = uplink.pending.get(msg.reqId);
+                  uplink.pending.delete(msg.reqId);
+                  clearTimeout(p.timer);
+                  p.resolve({
+                    status: Number(msg.status || 200),
+                    headers: msg.headers && typeof msg.headers === "object" ? msg.headers : {},
+                    body: msg.bodyB64 ? Buffer.from(msg.bodyB64, "base64") : Buffer.alloc(0),
+                  });
+                }
+              } catch {}
+            }
+          },
+          () => { try { socket.destroy(); } catch {} }
+        );
+      });
+      const cleanupUplink = () => {
+        if (nvrUplinks.get(devUid) === uplink) nvrUplinks.delete(devUid);
+        for (const p of uplink.pending.values()) {
+          clearTimeout(p.timer);
+          p.reject(new Error("NVR uplink disconnected"));
+        }
+        uplink.pending.clear();
+      };
+      socket.on("close", cleanupUplink);
+      socket.on("error", cleanupUplink);
+      return;
+    }
+
     const roomId = claims.sid;
     if (!signalingRooms.has(roomId)) signalingRooms.set(roomId, new Set());
     const peer = { socket, claims };
@@ -200,42 +464,30 @@ export function createP2pService({ store, secrets, deviceFleet, stunHost = "127.
     let buf = Buffer.alloc(0);
     socket.on("data", (chunk) => {
       buf = Buffer.concat([buf, chunk]);
-      while (buf.length >= 2) {
-        const opcode = buf[0] & 0x0f;
-        const masked = Boolean(buf[1] & 0x80);
-        let len = buf[1] & 0x7f;
-        let offset = 2;
-        if (len === 126) {
-          if (buf.length < 4) return;
-          len = buf.readUInt16BE(2);
-          offset = 4;
-        } else if (len === 127) {
-          socket.destroy();
-          return;
-        }
-        const need = offset + (masked ? 4 : 0) + len;
-        if (buf.length < need) return;
-        const mask = masked ? buf.subarray(offset, offset + 4) : null;
-        const payload = Buffer.from(buf.subarray(offset + (masked ? 4 : 0), need));
-        buf = buf.subarray(need);
-        if (opcode === 0x8) {
-          socket.end();
-          return;
-        }
-        if (mask) {
-          for (let i = 0; i < payload.length; i++) payload[i] ^= mask[i % 4];
-        }
-        if (opcode === 0x1) {
-          const text = payload.toString("utf8").slice(0, 16_384);
-          const room = signalingRooms.get(roomId);
-          if (room) {
-            const frame = encodeWsTextFrame(text);
-            for (const other of room) {
-              if (other !== peer && !other.socket.destroyed) other.socket.write(frame);
+      buf = readWsFrames(
+        buf,
+        (opcode, payload) => {
+          if (opcode === 0x8) {
+            socket.end();
+            return;
+          }
+          if (opcode === 0x9) {
+            try { socket.write(encodeWsFrame(0xA, payload)); } catch {}
+            return;
+          }
+          if (opcode === 0x1) {
+            const text = payload.toString("utf8").slice(0, 16_384);
+            const room = signalingRooms.get(roomId);
+            if (room) {
+              const frame = encodeWsTextFrame(text);
+              for (const other of room) {
+                if (other !== peer && !other.socket.destroyed) other.socket.write(frame);
+              }
             }
           }
-        }
-      }
+        },
+        () => { try { socket.destroy(); } catch {} }
+      );
     });
 
     const cleanup = () => {
@@ -256,6 +508,12 @@ export function createP2pService({ store, secrets, deviceFleet, stunHost = "127.
     startStunServer,
     stopStunServer,
     handleWebSocketUpgrade,
+    isNvrUplinkConnected,
+    pushEventToNvr,
+    proxyHttpOverUplink,
+    mintRelaySession,
+    resolveRelaySession,
+    bootstrapMobileP2p,
     getStunPort: () => boundStunPort,
   };
 }

@@ -279,6 +279,152 @@ test("Full E2E: HTTP/HTTPS + Auth + Legacy NVR + ISUP 5.0 TLS + STUN/WS P2P + VD
     });
     assert.equal(auditVerify.status, 200);
     assert.equal(auditVerify.json.valid, true);
+
+    // 8. Hikvision Auto-Register -> Mobile Signup -> Claim -> verify-device -> WSS NVR Uplinks & Relay
+    const hwId = "11223344556677889900aabbccddeeff";
+    const autoReg = await reqRaw(`${httpsBase}/api/nvr/auto-register`, {
+      method: "POST",
+      body: {
+        device_uid: "VGL-AUTO-01",
+        hardware_id: hwId,
+        verification_code: "HIK999XY",
+        lan_ip: "192.168.10.25",
+        web_port: 3443,
+        site_name: "Auto NVR",
+        cameras: [{ id: "cam1", channel: 1, name: "Front Gate" }],
+      },
+    });
+    assert.equal(autoReg.status, 200);
+    assert.equal(autoReg.json.claimed, false);
+    assert.ok(autoReg.json.uplink_ticket);
+
+    // Connect simulated NVR WebSocket uplink & respond to relayed HTTP requests
+    let claimPushReceived = null;
+    const uplinkSock = await new Promise((resolve, reject) => {
+      const wsKey = crypto.randomBytes(16).toString("base64");
+      const s = net.connect(ports.httpPort, "127.0.0.1", () => {
+        s.write(
+          [
+            `GET /ws/p2p?ticket=${encodeURIComponent(autoReg.json.uplink_ticket)} HTTP/1.1`,
+            `Host: 127.0.0.1:${ports.httpPort}`,
+            "Upgrade: websocket",
+            "Connection: Upgrade",
+            `Sec-WebSocket-Key: ${wsKey}`,
+            "Sec-WebSocket-Version: 13",
+            "",
+            "",
+          ].join("\r\n")
+        );
+      });
+      let handshakeDone = false;
+      let buf = Buffer.alloc(0);
+      const sendMaskedText = (obj) => {
+        const pl = Buffer.from(JSON.stringify(obj), "utf8");
+        const mask = crypto.randomBytes(4);
+        let hdr;
+        if (pl.length < 126) hdr = Buffer.from([0x81, 0x80 | pl.length]);
+        else { hdr = Buffer.alloc(4); hdr[0] = 0x81; hdr[1] = 0x80 | 126; hdr.writeUInt16BE(pl.length, 2); }
+        const masked = Buffer.from(pl);
+        for (let i = 0; i < masked.length; i++) masked[i] ^= mask[i % 4];
+        s.write(Buffer.concat([hdr, mask, masked]));
+      };
+      s.on("data", (chunk) => {
+        buf = Buffer.concat([buf, chunk]);
+        if (!handshakeDone) {
+          const endIdx = buf.indexOf("\r\n\r\n");
+          if (endIdx === -1) return;
+          handshakeDone = true;
+          buf = buf.subarray(endIdx + 4);
+          resolve(s);
+        }
+        while (buf.length >= 2) {
+          let len = buf[1] & 0x7f;
+          let off = 2;
+          if (len === 126) { if (buf.length < 4) break; len = buf.readUInt16BE(2); off = 4; }
+          if (buf.length < off + len) break;
+          const msg = JSON.parse(buf.subarray(off, off + len).toString("utf8"));
+          buf = buf.subarray(off + len);
+          if (msg.type === "device_claimed") claimPushReceived = msg;
+          if (msg.type === "http_req") {
+            const payload = msg.path.startsWith("/mtx/hls/")
+              ? Buffer.from("#EXTM3U\n#EXT-X-VERSION:3\nseg0.ts\n", "utf8")
+              : Buffer.from(JSON.stringify({ ok: true, relayedFor: msg.vigilUser?.email || "", path: msg.path }), "utf8");
+            sendMaskedText({
+              type: "http_res",
+              reqId: msg.reqId,
+              status: 200,
+              headers: { "content-type": msg.path.startsWith("/mtx/hls/") ? "application/vnd.apple.mpegurl" : "application/json" },
+              bodyB64: payload.toString("base64"),
+            });
+          }
+        }
+      });
+      s.on("error", reject);
+    });
+
+    try {
+      const mobReg = await reqRaw(`${httpsBase}/api/nvr/mobile/register`, {
+        method: "POST",
+        body: { name: "Mobile Admin", email: "mobadmin@acme.test", password: "Str0ng!MobUser#26" },
+      });
+      assert.equal(mobReg.status, 201);
+      const mobTok = mobReg.json.token;
+
+      const pairFail = await reqRaw(`${httpsBase}/api/nvr/mobile/pair`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${mobTok}` },
+        body: { device_uid: "VGL-AUTO-01", verify_code: "BADCODE" },
+      });
+      assert.equal(pairFail.status, 403);
+
+      const pairOk = await reqRaw(`${httpsBase}/api/nvr/mobile/pair`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${mobTok}` },
+        body: { device_uid: "VGL-AUTO-01", verify_code: "HIK999XY" },
+      });
+      assert.equal(pairOk.status, 200);
+      assert.equal(pairOk.json.claimed, true);
+
+      // Give WebSocket loop a brief tick to receive device_claimed notification
+      await new Promise((r) => setTimeout(r, 40));
+      assert.ok(claimPushReceived && claimPushReceived.claimed === true, "NVR uplink should receive instant device_claimed push");
+
+      const vdOk = await reqRaw(`${httpsBase}/api/nvr/mobile/verify-device`, {
+        method: "POST",
+        body: { mobile_token: mobTok, device_uid: "VGL-AUTO-01" },
+      });
+      assert.equal(vdOk.status, 200);
+      assert.equal(vdOk.json.user.email, "mobadmin@acme.test");
+
+      const bootRes = await reqRaw(`${httpsBase}/api/nvr/mobile/p2p-bootstrap`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${mobTok}` },
+        body: { device_uid: "VGL-AUTO-01" },
+      });
+      assert.equal(bootRes.status, 200);
+      assert.equal(bootRes.json.relay_connected, true);
+      assert.ok(bootRes.json.relay_sid);
+
+      // Test Relay REST API + Scoped HLS relay!
+      const relCams = await reqRaw(`${httpsBase}/api/nvr/relay/VGL-AUTO-01/api/cameras`, {
+        headers: { Authorization: `Bearer ${mobTok}` },
+      });
+      assert.equal(relCams.status, 200);
+      assert.equal(relCams.json.relayedFor, "mobadmin@acme.test");
+
+      const relHls = await reqRaw(`${httpsBase}/api/nvr/r/${bootRes.json.relay_sid}/mtx/hls/cam1-sub/index.m3u8`);
+      assert.equal(relHls.status, 200);
+      assert.match(relHls.text, /#EXTM3U/);
+
+      const relForbidden = await reqRaw(`${httpsBase}/api/nvr/r/${bootRes.json.relay_sid}/api/settings`);
+      assert.equal(relForbidden.status, 403);
+
+      const cpRes = await reqRaw(`${httpsBase}/api/public/company-profile`);
+      assert.equal(cpRes.status, 200);
+      assert.ok(cpRes.json.profile.company_name);
+    } finally {
+      uplinkSock.destroy();
+    }
   } finally {
     http.globalAgent.destroy();
     https.globalAgent.destroy();

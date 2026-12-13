@@ -43,7 +43,7 @@ function makeTestEnv() {
   const store = createPortalStore({ dataDir: dir, vault });
   const iam = createIamService({ store, secrets, sendOtpHook: (_email, otp) => { lastOtp = otp; } });
   const licensing = createLicensingService({ store, secrets });
-  const deviceFleet = createDeviceFleetService({ store, licensing });
+  const deviceFleet = createDeviceFleetService({ store, licensing, secrets });
   const accessControl = createAccessControlService({ store, deviceFleet });
   const attendance = createAttendanceService({ store });
   const p2p = createP2pService({ store, secrets, deviceFleet });
@@ -343,6 +343,74 @@ test("Protocol Helpers: ISAPI, ONVIF Profile C, SADP XML, STUN Binding, SIP VDP 
     ctx.store.state.audit_logs[0].action = "tampered";
     assert.equal(verifyAuditChain(ctx.store.state.audit_logs).valid, false);
     ctx.store.state.audit_logs[0].action = saved;
+  } finally {
+    fs.rmSync(ctx.dir, { recursive: true, force: true });
+  }
+});
+
+test("Hikvision Auto-Register, Verify-Code Claim Isolation, Cross-Tenant 409 Conflict & Mobile Verify-Device", () => {
+  const ctx = makeTestEnv();
+  try {
+    // 1. NVR auto-registers with hardware ID & verification code
+    const hwId = "a1b2c3d4e5f600112233445566778899";
+    const autoReg = ctx.deviceFleet.autoRegisterNvr({
+      device_uid: "VGL-A1B2C3D4",
+      hardware_id: hwId,
+      verification_code: "VRF9988X",
+      lan_ip: "192.168.1.40",
+      web_port: 3443,
+      site_name: "Lobby NVR",
+    }, "127.0.0.1");
+    assert.equal(autoReg.status, 200);
+    assert.equal(autoReg.data.claimed, false);
+    assert.ok(autoReg.data.uplink_ticket);
+
+    // 2. Register two independent mobile org owners (second completes OTP step)
+    const userA = ctx.iam.registerMobileAccount({ email: "ownerA@acme.com", name: "Owner A", password: "Str0ng!OwnerPassA1" }, "127.0.0.1");
+    assert.equal(userA.data.pendingVerification, true);
+    const verA = ctx.iam.verifyRegistrationOtp({ email: "ownerA@acme.com", otp: ctx.getOtp() }, "127.0.0.1");
+    assert.equal(verA.status, 200);
+
+    const userB = ctx.iam.registerMobileAccount({ email: "ownerB@beta.com", name: "Owner B", password: "Str0ng!OwnerPassB2" }, "127.0.0.1");
+    assert.equal(userB.data.pendingVerification, true);
+    const verB = ctx.iam.verifyRegistrationOtp({ email: "ownerB@beta.com", otp: ctx.getOtp() }, "127.0.0.1");
+    assert.equal(verB.status, 200);
+
+    // Unclaimed device is hidden from listMobileDevices
+    assert.equal(ctx.deviceFleet.listMobileDevices(verA.data.user).length, 0);
+
+    // Wrong verification code fails
+    const badClaim = ctx.deviceFleet.claimOrPairDeviceForUser(verA.data.user, { device_uid: "VGL-A1B2C3D4", verify_code: "WRONGCODE" }, "127.0.0.1");
+    assert.equal(badClaim.status, 403);
+
+    // Owner A binds with correct code
+    const okClaim = ctx.deviceFleet.claimOrPairDeviceForUser(verA.data.user, { device_uid: "VGL-A1B2C3D4", verify_code: "VRF9988X" }, "127.0.0.1");
+    assert.equal(okClaim.status, 200);
+    assert.equal(okClaim.data.claimed, true);
+    assert.equal(ctx.deviceFleet.listMobileDevices(verA.data.user).length, 1);
+
+    // Owner B cannot hijack bound NVR (409) and cannot see it
+    const stealAttempt = ctx.deviceFleet.claimOrPairDeviceForUser(verB.data.user, { device_uid: "VGL-A1B2C3D4", verify_code: "VRF9988X" }, "127.0.0.1");
+    assert.equal(stealAttempt.status, 409);
+    assert.equal(ctx.deviceFleet.listMobileDevices(verB.data.user).length, 0);
+
+    // verify-device succeeds ONLY for Owner A's mobile token, rejects Owner B
+    const vdA = ctx.deviceFleet.verifyMobileDeviceSession(ctx.iam, { mobile_token: verA.data.accessToken, device_uid: "VGL-A1B2C3D4" });
+    assert.equal(vdA.status, 200);
+    assert.equal(vdA.data.user.role, "Admin");
+    const vdB = ctx.deviceFleet.verifyMobileDeviceSession(ctx.iam, { mobile_token: verB.data.accessToken, device_uid: "VGL-A1B2C3D4" });
+    assert.equal(vdB.status, 403);
+
+    // Next auto-register / poll returns bound: true + signed license_jwt automatically
+    const reReg = ctx.deviceFleet.autoRegisterNvr({ device_uid: "VGL-A1B2C3D4", hardware_id: hwId }, "127.0.0.1");
+    assert.equal(reReg.status, 200);
+    assert.equal(reReg.data.bound, true);
+    assert.ok(reReg.data.license_jwt);
+
+    // Unbind returns NVR cleanly to unclaimed pool so Owner B can re-bind
+    const unbind = ctx.deviceFleet.unbindDevice({ device_uid: "VGL-A1B2C3D4" }, verA.data.user, "127.0.0.1");
+    assert.equal(unbind.status, 200);
+    assert.equal(ctx.deviceFleet.listMobileDevices(verA.data.user).length, 0);
   } finally {
     fs.rmSync(ctx.dir, { recursive: true, force: true });
   }
