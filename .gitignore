@@ -1,0 +1,31 @@
+# Secrets, keys & certificates
+.env
+.env.*
+!.env.example
+secrets/
+certs/
+*.pem
+*.key
+*.crt
+*.p12
+*.jks
+
+# Runtime & local databases
+*.db
+*.sqlite*
+logs/
+*.log
+tmp/
+dist/
+build/
+
+# Dependencies & caches
+node_modules/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# OS files
+.DS_Store
+Thumbs.db
