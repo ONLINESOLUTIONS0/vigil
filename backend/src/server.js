@@ -110,7 +110,7 @@ function serveUiFile(req, res, fileName) {
   res.writeHead(200, {
     ...buildSecurityHeaders(req),
     "Content-Type": mime,
-    "Cache-Control": ext === ".html" ? "no-store" : "public, max-age=300",
+    "Cache-Control": ext === ".html" ? "no-store" : "no-cache, must-revalidate",
   });
   fs.createReadStream(fullPath).pipe(res);
 }
