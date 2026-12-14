@@ -229,7 +229,7 @@ export async function createVigilPortalApp({
     viewer: "Viewer",
   };
 
-  async function forwardOverNvrRelay(req, res, devUid, subPath, bodyBuf, userObj, aclObj = null) {
+  async function forwardOverNvrRelay(req, res, devUid, subPath, bodyBuf, userObj, aclObj = null, { relayPrefix = "" } = {}) {
     const dev = store.state.devices.find((d) => d.device_uid === String(devUid || "").toUpperCase());
     if (!dev || dev.telemetry_json?.claim_status === "unclaimed") {
       return sendJson(req, res, 404, { error: "Device not found or unclaimed." });
@@ -260,11 +260,19 @@ export async function createVigilPortalApp({
         bodyBuf,
         vigilUser,
       });
-      const outHdrs = { ...buildSecurityHeaders(req), "Cache-Control": "no-store" };
+      const isImmutableSeg = /\.(mp4|m4s|ts)(\?|$)/i.test(subPath);
+      const outHdrs = {
+        ...buildSecurityHeaders(req),
+        "Cache-Control": isImmutableSeg ? "private, max-age=30" : "no-store",
+      };
       for (const [hk, hv] of Object.entries(reply.headers || {})) {
         const lhk = hk.toLowerCase();
-        if (["content-type", "content-disposition", "accept-ranges", "content-range", "location"].includes(lhk) && hv !== undefined) {
-          outHdrs[hk] = String(hv);
+        if (["content-type", "content-length", "content-disposition", "accept-ranges", "content-range", "etag", "location"].includes(lhk) && hv !== undefined) {
+          if (lhk === "location" && relayPrefix && String(hv).startsWith("/") && !String(hv).startsWith(relayPrefix)) {
+            outHdrs[hk] = `${relayPrefix}${String(hv)}`;
+          } else {
+            outHdrs[hk] = String(hv);
+          }
         }
       }
       res.writeHead(reply.status || 200, outHdrs);
@@ -339,7 +347,9 @@ export async function createVigilPortalApp({
           return sendJson(req, res, 403, { error: "Stream relay path not permitted." });
         }
         const rawBuf = ["POST", "PUT", "PATCH"].includes(req.method) ? await readRawBody(req) : Buffer.alloc(0);
-        return forwardOverNvrRelay(req, res, sess.deviceUid, `${rawSub}${reqUrl.search}`, rawBuf, sess.user, sess.acl);
+        return forwardOverNvrRelay(req, res, sess.deviceUid, `${rawSub}${reqUrl.search}`, rawBuf, sess.user, sess.acl, {
+          relayPrefix: `/api/nvr/r/${encodeURIComponent(relaySid)}`,
+        });
       }
 
       // Authenticated full NVR reverse relay over WSS uplink (/api/nvr/relay/:deviceUid/*)
@@ -365,7 +375,9 @@ export async function createVigilPortalApp({
           ? { allowed_channels: shareRec.allowed_channels || ["*"], can_playback: Boolean(shareRec.can_playback), can_ptz: Boolean(shareRec.can_ptz), can_export: Boolean(shareRec.can_export) }
           : null;
         const rawBuf = ["POST", "PUT", "PATCH"].includes(req.method) ? await readRawBody(req) : Buffer.alloc(0);
-        return forwardOverNvrRelay(req, res, targetUid, `${rawSub}${reqUrl.search}`, rawBuf, auth.user, acl);
+        return forwardOverNvrRelay(req, res, targetUid, `${rawSub}${reqUrl.search}`, rawBuf, auth.user, acl, {
+          relayPrefix: `/api/nvr/relay/${encodeURIComponent(targetUid)}`,
+        });
       }
 
       // Parse JSON body when applicable
@@ -441,8 +453,8 @@ export async function createVigilPortalApp({
         return sendJson(req, res, 200, {
           ok: true,
           channel: "app",
-          latest_version: rel?.version || "1.0.42",
-          build_number: rel ? 99 : 43,
+          latest_version: rel?.version || "1.0.44",
+          build_number: rel ? 99 : 45,
           force_update: false,
           download_url: rel?.download_url || "",
           release_notes: rel?.notes || "Vigil Portal & WeiLink NVR Integration",

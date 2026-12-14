@@ -346,16 +346,34 @@ test("Full E2E: HTTP/HTTPS + Auth + Legacy NVR + ISUP 5.0 TLS + STUN/WS P2P + VD
           buf = buf.subarray(off + len);
           if (msg.type === "device_claimed") claimPushReceived = msg;
           if (msg.type === "http_req") {
-            const payload = msg.path.startsWith("/mtx/hls/")
-              ? Buffer.from("#EXTM3U\n#EXT-X-VERSION:3\nseg0.ts\n", "utf8")
-              : Buffer.from(JSON.stringify({ ok: true, relayedFor: msg.vigilUser?.email || "", path: msg.path }), "utf8");
-            sendMaskedText({
-              type: "http_res",
-              reqId: msg.reqId,
-              status: 200,
-              headers: { "content-type": msg.path.startsWith("/mtx/hls/") ? "application/vnd.apple.mpegurl" : "application/json" },
-              bodyB64: payload.toString("base64"),
-            });
+            if (msg.path === "/mtx/hls/cam1-sub/redirect-test") {
+              sendMaskedText({
+                type: "http_res",
+                reqId: msg.reqId,
+                status: 302,
+                headers: { location: "/mtx/hls/cam1-sub/index.m3u8" },
+                bodyB64: "",
+              });
+            } else if (msg.path.endsWith(".mp4")) {
+              sendMaskedText({
+                type: "http_res",
+                reqId: msg.reqId,
+                status: 200,
+                headers: { "content-type": "video/mp4" },
+                bodyB64: Buffer.from("ftypmp42", "utf8").toString("base64"),
+              });
+            } else {
+              const payload = msg.path.startsWith("/mtx/hls/")
+                ? Buffer.from("#EXTM3U\n#EXT-X-VERSION:3\nseg0.ts\n", "utf8")
+                : Buffer.from(JSON.stringify({ ok: true, relayedFor: msg.vigilUser?.email || "", path: msg.path }), "utf8");
+              sendMaskedText({
+                type: "http_res",
+                reqId: msg.reqId,
+                status: 200,
+                headers: { "content-type": msg.path.startsWith("/mtx/hls/") ? "application/vnd.apple.mpegurl" : "application/json" },
+                bodyB64: payload.toString("base64"),
+              });
+            }
           }
         }
       });
@@ -480,7 +498,16 @@ test("Full E2E: HTTP/HTTPS + Auth + Legacy NVR + ISUP 5.0 TLS + STUN/WS P2P + VD
 
       const relHls = await reqRaw(`${httpsBase}/api/nvr/r/${bootRes.json.relay_sid}/mtx/hls/cam1-sub/index.m3u8`);
       assert.equal(relHls.status, 200);
+      assert.equal(relHls.headers["cache-control"], "no-store");
       assert.match(relHls.text, /#EXTM3U/);
+
+      const relMp4 = await reqRaw(`${httpsBase}/api/nvr/r/${bootRes.json.relay_sid}/mtx/hls/cam1-sub/video1_init.mp4`);
+      assert.equal(relMp4.status, 200);
+      assert.equal(relMp4.headers["cache-control"], "private, max-age=30");
+
+      const relRedir = await reqRaw(`${httpsBase}/api/nvr/r/${bootRes.json.relay_sid}/mtx/hls/cam1-sub/redirect-test`);
+      assert.equal(relRedir.status, 302);
+      assert.equal(relRedir.headers.location, `/api/nvr/r/${bootRes.json.relay_sid}/mtx/hls/cam1-sub/index.m3u8`);
 
       const relForbidden = await reqRaw(`${httpsBase}/api/nvr/r/${bootRes.json.relay_sid}/api/settings`);
       assert.equal(relForbidden.status, 403);

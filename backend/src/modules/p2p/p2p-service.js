@@ -239,7 +239,7 @@ export function createP2pService({ store, secrets, deviceFleet, stunHost = "127.
     }
   }
 
-  function proxyHttpOverUplink(deviceUid, { method = "GET", subPath = "/", headers = {}, bodyBuf = Buffer.alloc(0), vigilUser = null, timeoutMs = 20_000 }) {
+  function proxyHttpOverUplink(deviceUid, { method = "GET", subPath = "/", headers = {}, bodyBuf = Buffer.alloc(0), vigilUser = null, timeoutMs = 28_000 }) {
     const key = String(deviceUid || "").trim().toUpperCase();
     const up = nvrUplinks.get(key);
     if (!up || up.socket.destroyed) {
