@@ -3,14 +3,15 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="theme-color" content="#0b111b" />
+  <meta name="theme-color" content="#050a14" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="mobile-web-app-capable" content="yes" />
   <title>Vigil Portal — Unified Security &amp; Device Ecosystem</title>
   <link rel="icon" type="image/png" href="/vigil-logo.png" />
-  <link rel="stylesheet" href="/styles.css?v=20261214d" />
+  <link rel="stylesheet" href="/styles.css?v=20261214e" />
 </head>
 <body>
+  <!-- Public Landing & Sign-In Entry -->
   <div id="loginView" class="landing-shell">
     <header class="landing-nav">
       <div class="landing-nav-inner">
@@ -131,7 +132,7 @@
             </div>
 
             <form id="loginForm" class="stack">
-              <label>Username or Email <input id="loginEmail" type="text" required autocomplete="username" placeholder="admin or admin@vigil-portal.local" /></label>
+              <label>Username or Email <input id="loginEmail" type="text" required autocomplete="username" placeholder="admin@vigil-portal.local" /></label>
               <label>Password <input id="loginPassword" type="password" required autocomplete="current-password" /></label>
               <label id="totpWrap" class="hidden">MFA TOTP Code <input id="loginTotp" type="text" inputmode="numeric" maxlength="6" placeholder="123456" /></label>
               <button type="submit" class="btn primary">Sign In to Console</button>
@@ -139,7 +140,7 @@
             </form>
 
             <div id="forgotPwBox" class="stack hidden">
-              <h3 style="margin:0;">Reset Password via Email OTP</h3>
+              <h3>Reset Password via Email OTP</h3>
               <form id="forgotRequestForm" class="stack">
                 <label>Account Email <input id="forgotEmailInput" type="email" required placeholder="user@company.com" /></label>
                 <button type="submit" class="btn secondary sm">Send 6-Digit Reset OTP</button>
@@ -277,6 +278,7 @@
     </footer>
   </div>
 
+  <!-- Authenticated Control Plane Shell -->
   <div id="appShell" class="app-layout hidden">
     <div id="sidebarBackdrop" class="sidebar-backdrop hidden" aria-hidden="true"></div>
 
@@ -296,39 +298,28 @@
       </div>
 
       <nav class="nav-list" id="navMenu">
+        <div class="nav-group-label">Operations</div>
         <button type="button" class="nav-btn active" data-tab="overview">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <rect x="3" y="3" width="7" height="7" rx="1" /><rect x="14" y="3" width="7" height="7" rx="1" /><rect x="3" y="14" width="7" height="7" rx="1" /><rect x="14" y="14" width="7" height="7" rx="1" />
           </svg>
           <span>Overview &amp; Health</span>
         </button>
-        <button type="button" class="nav-btn" data-tab="nvrs">
+        <button type="button" class="nav-btn" data-tab="devices">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <rect x="2" y="4" width="20" height="6" rx="1.5" /><rect x="2" y="14" width="20" height="6" rx="1.5" /><circle cx="6" cy="7" r="1" fill="currentColor" /><circle cx="6" cy="17" r="1" fill="currentColor" />
           </svg>
-          <span>NVRs</span>
-          <span class="nav-count" id="navCountNvrs">0</span>
-        </button>
-        <button type="button" class="nav-btn" data-tab="fleet">
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M23 7l-7 5 7 5V7z" /><rect x="1" y="5" width="15" height="14" rx="2" ry="2" />
-          </svg>
-          <span>Unified Device Hub</span>
-          <span class="nav-count" id="navCountOther">0</span>
-        </button>
-        <button type="button" class="nav-btn" data-tab="users">
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" /><circle cx="9" cy="7" r="4" /><path d="M23 21v-2a4 4 0 0 0-3-3.87" /><path d="M16 3.13a4 4 0 0 1 0 7.75" />
-          </svg>
-          <span>Users</span>
-          <span class="nav-count" id="navCountUsers">0</span>
+          <span>Devices &amp; Sites</span>
+          <span class="nav-count" id="navCountDevices">0</span>
         </button>
         <button type="button" class="nav-btn" data-tab="acs">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <rect x="4" y="11" width="16" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" />
           </svg>
-          <span>Access &amp; VDP Control</span>
+          <span>Access &amp; VDP</span>
         </button>
+
+        <div class="nav-group-label">Commercial &amp; Admin</div>
         <button type="button" class="nav-btn" data-tab="licensing">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4" />
@@ -339,19 +330,14 @@
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <rect x="2" y="5" width="20" height="14" rx="2" /><line x1="2" y1="10" x2="22" y2="10" />
           </svg>
-          <span>Plans &amp; Billing Console</span>
+          <span>Billing &amp; Plans</span>
         </button>
-        <button type="button" class="nav-btn" data-tab="orgs">
+        <button type="button" class="nav-btn" data-tab="admin">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M3 21h18M5 21V7l8-4v18M19 21V11l-6-4" />
+            <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" /><circle cx="9" cy="7" r="4" /><path d="M23 21v-2a4 4 0 0 0-3-3.87" /><path d="M16 3.13a4 4 0 0 1 0 7.75" />
           </svg>
-          <span>Orgs &amp; Partners</span>
-        </button>
-        <button type="button" class="nav-btn" data-tab="security">
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
-          </svg>
-          <span>Sharing &amp; Security</span>
+          <span>Users, Orgs &amp; Security</span>
+          <span class="nav-count" id="navCountUsers">0</span>
         </button>
       </nav>
 
@@ -372,277 +358,748 @@
           <h2 id="tabTitle">Overview &amp; Health</h2>
         </div>
         <div class="toolbar">
-          <label class="inline-label"><span>Tenant Scope</span>
+          <label class="inline-label">Organization Scope
             <select id="orgScopeSelect"></select>
           </label>
-          <a href="/activate" target="_blank" rel="noopener" class="btn secondary sm">Registration &amp; Pay Page</a>
-          <button type="button" id="refreshAllBtn" class="btn secondary sm">Refresh</button>
+          <button id="refreshAllBtn" type="button" class="btn secondary sm">Refresh</button>
         </div>
       </header>
 
+      <!-- 1. Overview & Health -->
       <section id="tab-overview" class="tab-panel">
-        <div class="kpi-grid" id="overviewKpis"></div>
+        <div class="page-header">
+          <div class="page-header-copy">
+            <h3>Live Control Plane Telemetry</h3>
+            <p>Real-time device health, licensing compliance, and recent security events across authorized sites.</p>
+          </div>
+          <div class="page-actions">
+            <button type="button" class="btn primary sm" data-open-modal="modalBindNvr">+ Bind Online NVR</button>
+            <button type="button" class="btn secondary sm" data-goto-tab="devices">Open Unified Device Hub</button>
+          </div>
+        </div>
+
+        <div id="overviewKpis" class="kpi-grid"></div>
+
         <div class="grid-2">
           <div class="card">
             <div class="card-head">
-              <h3>NVRs Snapshot</h3>
-              <button type="button" class="btn secondary sm" data-goto-tab="nvrs">View All NVRs</button>
+              <h3>Connected Ecosystem Summary</h3>
+              <button type="button" class="btn secondary sm" data-goto-tab="devices">View All Fleet</button>
             </div>
-            <div id="overviewNvrsTable" class="table-wrap"></div>
+            <div id="overviewDeviceSummaryTable" class="table-wrap"></div>
           </div>
           <div class="card">
             <div class="card-head">
-              <h3>Users &amp; Connected NVRs</h3>
-              <button type="button" class="btn secondary sm" data-goto-tab="users">View All Users</button>
+              <h3>Recent Security &amp; Linkage Events</h3>
+              <button type="button" class="btn secondary sm" data-goto-tab="acs">Access &amp; VDP</button>
             </div>
-            <div id="overviewUsersTable" class="table-wrap"></div>
+            <div id="recentEventsTable" class="table-wrap"></div>
           </div>
-        </div>
-        <div class="card">
-          <h3>Connected Ecosystem Summary</h3>
-          <div id="overviewDeviceSummaryTable" class="table-wrap"></div>
-        </div>
-        <div class="card">
-          <h3>Recent Security Events &amp; Linkage Activity</h3>
-          <div id="recentEventsTable" class="table-wrap"></div>
         </div>
       </section>
 
-      <section id="tab-nvrs" class="tab-panel hidden">
-        <div class="card">
-          <div class="card-head">
-            <h3>Registered NVRs &amp; iVMS Servers</h3>
-            <div class="filter-bar">
-              <input id="nvrSearchInput" type="search" placeholder="Search NVR UID, site, owner, or IP..." aria-label="Search NVRs" />
-              <select id="nvrStatusFilter" aria-label="Filter NVRs">
-                <option value="all">All NVRs</option>
-                <option value="online">Online / Relay Only</option>
-                <option value="claimed">Bound Only</option>
-                <option value="unclaimed">Unclaimed Only</option>
-              </select>
-            </div>
+      <!-- 2. Devices & Sites (Unified Device Hub) -->
+      <section id="tab-devices" class="tab-panel hidden">
+        <div class="page-header">
+          <div class="page-header-copy">
+            <h3>Devices &amp; Sites (Unified Device Hub)</h3>
+            <p>Manage NVRs, iVMS servers, IP cameras, access controllers, VDP intercoms, and site grouping from one sorted surface.</p>
           </div>
-          <div id="nvrsTable" class="table-wrap"></div>
+          <div class="page-actions">
+            <button type="button" class="btn primary sm" data-open-modal="modalBindNvr">+ Bind NVR</button>
+            <button type="button" class="btn secondary sm" data-open-modal="modalRegisterDevice">+ Register Device</button>
+            <button type="button" class="btn secondary sm" data-open-modal="modalMintClaim">Mint Claim Code</button>
+            <button type="button" class="btn secondary sm" data-open-modal="modalCreateSite">+ Add Site</button>
+          </div>
         </div>
-        <div class="grid-2">
-          <div class="card stack">
-            <h3>Bind Online NVR via UID &amp; Verification Code</h3>
-            <form id="claimNvrForm" class="stack">
-              <label>NVR Device UID <input name="device_uid" required placeholder="NVR-84CEEFB2" /></label>
-              <label>Verification Code <input name="verify_code" required placeholder="8-char Verification Code" /></label>
-              <label>Site Name (Optional) <input name="site_name" placeholder="Main Office NVR" /></label>
-              <button type="submit" class="btn primary">Bind Online Device</button>
-            </form>
-            <div id="claimResult" class="small muted"></div>
+
+        <div class="subtab-bar" role="tablist" aria-label="Device views">
+          <button type="button" class="subtab-btn active" data-subtab-group="devices" data-subtab="all">All Fleet (<span id="fleetTabCount">0</span>)</button>
+          <button type="button" class="subtab-btn" data-subtab-group="devices" data-subtab="nvrs">NVRs &amp; Claims (<span id="navCountNvrs">0</span>)</button>
+          <button type="button" class="subtab-btn" data-subtab-group="devices" data-subtab="other">Cameras / ACS / VDP (<span id="navCountOther">0</span>)</button>
+          <button type="button" class="subtab-btn" data-subtab-group="devices" data-subtab="sites">Sites &amp; Branches</button>
+        </div>
+
+        <div class="subtab-pane" data-subtab-group="devices" data-subtab-pane="all">
+          <div class="card">
+            <div class="card-head">
+              <h3>All Connected Devices</h3>
+              <div class="row-gap">
+                <label class="inline-label small">Site
+                  <select id="fleetSiteFilter"><option value="">All Sites</option></select>
+                </label>
+                <span id="fleetCountBadge" class="small muted"></span>
+              </div>
+            </div>
+            <div id="deviceCategoryFilters" class="filter-bar">
+              <button type="button" class="filter-pill active" data-cat="all">All Devices</button>
+              <button type="button" class="filter-pill" data-cat="nvr">NVRs &amp; iVMS</button>
+              <button type="button" class="filter-pill" data-cat="camera">IP Cameras</button>
+              <button type="button" class="filter-pill" data-cat="access_controller">Access Controllers</button>
+              <button type="button" class="filter-pill" data-cat="vdp">VDP Intercoms</button>
+            </div>
+            <div id="devicesTable" class="table-wrap"></div>
           </div>
-          <div class="card stack">
-            <h3>Mint Claim Code (For Portal Onboarding)</h3>
-            <form id="pairingTokenForm" class="stack">
-              <label>Hardware Category
-                <select name="category">
-                  <option value="nvr">NVR / iVMS</option>
+        </div>
+
+        <div class="subtab-pane hidden" data-subtab-group="devices" data-subtab-pane="nvrs">
+          <div class="card">
+            <div class="card-head">
+              <h3>Registered NVRs &amp; iVMS Servers</h3>
+              <div class="filter-bar" style="margin-bottom:0;">
+                <input id="nvrSearchInput" type="search" placeholder="Search NVR UID, site, owner, or IP..." aria-label="Search NVRs" />
+                <select id="nvrStatusFilter" aria-label="Filter NVRs">
+                  <option value="all">All NVRs</option>
+                  <option value="online">Online / Relay Only</option>
+                  <option value="claimed">Bound Only</option>
+                  <option value="unclaimed">Unclaimed Only</option>
+                </select>
+              </div>
+            </div>
+            <div id="nvrsTable" class="table-wrap"></div>
+          </div>
+        </div>
+
+        <div class="subtab-pane hidden" data-subtab-group="devices" data-subtab-pane="other">
+          <div class="card">
+            <div class="card-head">
+              <h3>Non-NVR Hardware (Cameras, Access Control &amp; VDP)</h3>
+              <div class="filter-bar" style="margin-bottom:0;">
+                <input id="otherDeviceSearchInput" type="search" placeholder="Search UID, org, or hardware ID..." aria-label="Search other devices" />
+                <select id="otherCategoryFilter" aria-label="Filter device categories">
+                  <option value="all">All Non-NVR Categories</option>
                   <option value="camera">IP Camera</option>
                   <option value="access_controller">Access Controller</option>
                   <option value="vdp_door_station">VDP Door Station</option>
+                  <option value="vdp_indoor_monitor">VDP Indoor Monitor</option>
                 </select>
-              </label>
-              <button type="submit" class="btn secondary">Mint Claim Code</button>
-            </form>
-            <pre id="pairingResult" class="code-box hidden"></pre>
+              </div>
+            </div>
+            <div id="otherDevicesTable" class="table-wrap"></div>
+          </div>
+        </div>
+
+        <div class="subtab-pane hidden" data-subtab-group="devices" data-subtab-pane="sites">
+          <div class="card">
+            <div class="card-head">
+              <h3>Sites &amp; Branch Locations</h3>
+              <button type="button" class="btn primary sm" data-open-modal="modalCreateSite">+ New Site / Branch</button>
+            </div>
+            <div id="sitesTable" class="table-wrap"></div>
           </div>
         </div>
       </section>
 
-      <section id="tab-fleet" class="tab-panel hidden">
-        <div id="deviceInspectorCard" class="card hidden">
-          <div class="row-gap" style="justify-content:space-between;">
-            <div>
-              <strong id="inspectorTitle">Device Control Panel</strong>
-              <div id="inspectorSub" class="small muted"></div>
-            </div>
-            <div class="row-gap">
-              <a id="inspectorOpenConsoleBtn" href="#" target="_blank" rel="noopener" class="btn primary sm hidden">Open NVR Console</a>
-              <a id="inspectorRenewBtn" href="/activate" target="_blank" rel="noopener" class="btn secondary sm">Upgrade / Renew License</a>
-              <button type="button" id="inspectorSyncBtn" class="btn secondary sm">Sync License</button>
-              <button type="button" id="inspectorBackupBtn" class="btn secondary sm">Backup Config</button>
-              <button type="button" id="inspectorPushOtaBtn" class="btn secondary sm">Push OTA Update</button>
-              <button type="button" id="inspectorRebootBtn" class="btn danger sm">Reboot Device</button>
-              <button type="button" id="inspectorCloseBtn" class="btn secondary sm">Close</button>
-            </div>
+      <!-- 3. Access & VDP Control -->
+      <section id="tab-acs" class="tab-panel hidden">
+        <div class="page-header">
+          <div class="page-header-copy">
+            <h3>Access Control &amp; VDP Intercom</h3>
+            <p>Remote door unlock, SIP video door phone call handling, door credentials, and cross-device event linkage rules.</p>
           </div>
-          <div id="inspectorMeta" class="inspector-grid"></div>
-          <div class="row-gap" style="margin:8px 0;">
-            <label class="inline-label small">Assign Site / Branch
-              <select id="inspectorSiteSelect"></select>
-            </label>
-            <button type="button" id="inspectorAssignSiteBtn" class="btn secondary sm">Assign Site</button>
+          <div class="page-actions">
+            <button type="button" class="btn primary sm" data-open-modal="modalCreateDoor">+ Add Door</button>
+            <button type="button" class="btn secondary sm" data-open-modal="modalCreatePerson">+ Enroll Credential</button>
+            <button type="button" class="btn secondary sm" data-open-modal="modalLinkageRule">+ Linkage Rule</button>
+            <button type="button" id="flushSyncBtn" class="btn secondary sm">Sync Controllers</button>
+            <button type="button" id="forgiveApbBtn" class="btn secondary sm">Reset APB</button>
           </div>
-          <div id="inspectorCamerasWrap" class="hidden">
-            <div class="small muted">Connected Cameras / Channels (Telemetry Snapshot)</div>
-            <div id="inspectorCameras" class="cam-chips"></div>
-          </div>
-          <div class="grid-2" style="margin-top:12px;">
-            <div>
-              <div class="small muted" style="margin-bottom:4px;">Recent Remote Commands &amp; Config Backups</div>
-              <div id="inspectorCmdsTable" class="table-wrap"></div>
-            </div>
-            <div>
-              <div class="small muted" style="margin-bottom:4px;">Recent Device Alerts</div>
-              <div id="inspectorAlertsTable" class="table-wrap"></div>
-            </div>
-          </div>
-          <div id="inspectorMsg" class="small muted" style="margin-top:8px;"></div>
+        </div>
+        <div id="acsStatusText" class="small ok-text hidden"></div>
+
+        <div class="subtab-bar" role="tablist" aria-label="Access control views">
+          <button type="button" class="subtab-btn active" data-subtab-group="acs" data-subtab="doors">Doors &amp; Unlock</button>
+          <button type="button" class="subtab-btn" data-subtab-group="acs" data-subtab="vdp">VDP Intercom Calls</button>
+          <button type="button" class="subtab-btn" data-subtab-group="acs" data-subtab="rules">Event Linkage Rules</button>
         </div>
 
-        <div class="card">
-          <div class="row-gap" style="justify-content:space-between;margin-bottom:10px;">
-            <h3 style="margin:0;">All Connected Devices (iVMS Device Hub)</h3>
+        <div class="subtab-pane" data-subtab-group="acs" data-subtab-pane="doors">
+          <div class="card">
+            <div class="card-head">
+              <h3>Doors &amp; Instant Remote Unlock</h3>
+            </div>
+            <div id="doorsTable" class="table-wrap"></div>
+          </div>
+        </div>
+
+        <div class="subtab-pane hidden" data-subtab-group="acs" data-subtab-pane="vdp">
+          <div class="card">
+            <div class="card-head">
+              <h3>VDP Video Intercom Calls (Verify &amp; Unlock)</h3>
+            </div>
+            <div id="vdpCallsTable" class="table-wrap"></div>
+          </div>
+        </div>
+
+        <div class="subtab-pane hidden" data-subtab-group="acs" data-subtab-pane="rules">
+          <div class="card">
+            <div class="card-head">
+              <h3>Active Cross-Device Linkage Rules</h3>
+              <button type="button" class="btn primary sm" data-open-modal="modalLinkageRule">+ Create Linkage Rule</button>
+            </div>
+            <div id="linkageRulesTable" class="table-wrap"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 4. Licensing & OTA Rollouts -->
+      <section id="tab-licensing" class="tab-panel hidden">
+        <div class="page-header">
+          <div class="page-header-copy">
+            <h3>Licensing &amp; OTA Firmware</h3>
+            <p>Manage Commercial VMS floating licenses, locked Non-Commercial factory NVR keys, offline VGL1 keys, and per-NVR OTA rollouts.</p>
+          </div>
+          <div class="page-actions">
+            <button type="button" class="btn primary sm" data-open-modal="modalOnlineGrant">+ Issue / Renew License</button>
+            <button type="button" class="btn secondary sm" data-open-modal="modalProvisionHw">+ Provision Factory Box</button>
+            <button type="button" class="btn secondary sm" data-open-modal="modalOfflineKey">+ Generate Offline Key</button>
+            <button type="button" class="btn secondary sm" data-open-modal="modalUploadOta">+ Upload OTA (.tar.gz)</button>
+          </div>
+        </div>
+
+        <div class="subtab-bar" role="tablist" aria-label="Licensing and OTA sections">
+          <button type="button" class="subtab-btn active" data-subtab-group="licensing" data-subtab="online">Cloud &amp; Hardware Licenses</button>
+          <button type="button" class="subtab-btn" data-subtab-group="licensing" data-subtab="offline">Air-Gap Offline Keys (VGL1.)</button>
+          <button type="button" class="subtab-btn" data-subtab-group="licensing" data-subtab="ota">Per-NVR OTA Rollout</button>
+        </div>
+
+        <div class="subtab-pane" data-subtab-group="licensing" data-subtab-pane="online">
+          <div class="card">
+            <div class="card-head">
+              <h3>Active Device Licenses (Commercial VMS Floating vs. Hardware NVR Locked)</h3>
+            </div>
+            <div id="licensesTable" class="table-wrap"></div>
+          </div>
+        </div>
+
+        <div class="subtab-pane hidden" data-subtab-group="licensing" data-subtab-pane="offline">
+          <div class="card">
+            <div class="card-head">
+              <h3>Issued Air-Gap Offline Keys (VGL1.)</h3>
+              <button type="button" class="btn primary sm" data-open-modal="modalOfflineKey">+ New Offline Key</button>
+            </div>
+            <div id="offlineKeysTable" class="table-wrap"></div>
+          </div>
+        </div>
+
+        <div class="subtab-pane hidden" data-subtab-group="licensing" data-subtab-pane="ota">
+          <div class="grid-2">
+            <div class="stat-pill">
+              <strong>Windows OTA Channel</strong>
+              <span id="otaWindowsStatus">Checking published bundle...</span>
+            </div>
+            <div class="stat-pill">
+              <strong>Linux / Raspberry Pi OTA Channel</strong>
+              <span id="otaLinuxStatus">Checking published bundle...</span>
+            </div>
+          </div>
+
+          <div id="otaRolloutCard" class="card stack">
+            <div class="card-head" style="margin-bottom:4px;">
+              <div>
+                <h3>Per-NVR OTA Update Rollout (Selective / Individual NVRs)</h3>
+                <div class="small muted">Target specific checked NVRs or push across online units without touching video streaming relays.</div>
+              </div>
+              <div class="row-gap">
+                <button type="button" class="btn primary sm" data-open-modal="modalUploadOta">+ Upload .tar.gz</button>
+                <button type="button" class="btn secondary sm" data-open-modal="modalPublishOta">Link GitHub Release</button>
+              </div>
+            </div>
             <div class="row-gap">
-              <label class="inline-label small">Site
-                <select id="fleetSiteFilter"><option value="">All Sites</option></select>
+              <label style="min-width:260px;flex:1;">Selected OTA Package to Push / Pin
+                <select id="otaReleaseSelect"></select>
               </label>
-              <span id="fleetCountBadge" class="small muted"></span>
+              <button type="button" id="pushCheckedOtaBtn" class="btn primary sm" style="margin-top:18px;">Push to Checked NVRs</button>
+              <button type="button" id="pinCheckedOtaBtn" class="btn secondary sm" style="margin-top:18px;">Pin Without Reboot</button>
+              <button type="button" id="pushOnlineOtaBtn" class="btn secondary sm" style="margin-top:18px;">Push to All Online NVRs</button>
             </div>
+            <div id="otaPushMsg" class="small muted"></div>
+            <div id="otaDevicesTable" class="table-wrap"></div>
           </div>
-          <div id="deviceCategoryFilters" class="filter-bar">
-            <button type="button" class="filter-pill active" data-cat="all">All Devices</button>
-            <button type="button" class="filter-pill" data-cat="nvr">NVRs &amp; iVMS</button>
-            <button type="button" class="filter-pill" data-cat="camera">IP Cameras</button>
-            <button type="button" class="filter-pill" data-cat="access_controller">Access Controllers</button>
-            <button type="button" class="filter-pill" data-cat="vdp">VDP Intercoms</button>
+
+          <div class="card stack">
+            <h3>Published OTA Releases &amp; Signing Public Key</h3>
+            <pre id="otaPubKeyBox" class="code-box hidden"></pre>
+            <div id="otaReleasesTable" class="table-wrap"></div>
           </div>
-          <div id="devicesTable" class="table-wrap"></div>
+        </div>
+      </section>
+
+      <!-- 5. Billing & Plans -->
+      <section id="tab-billing" class="tab-panel hidden">
+        <div class="page-header">
+          <div class="page-header-copy">
+            <h3>Billing, Channel Slabs &amp; Alerts Console</h3>
+            <p>Track self-service customer registrations, GST invoices, pricing slabs, payment gateways, and automated SMTP alerts.</p>
+          </div>
+          <div class="page-actions">
+            <a id="landingPreviewLink" href="/activate" target="_blank" rel="noopener" class="btn secondary sm">Open /activate</a>
+            <button type="button" id="copyLandingUrlBtn" class="btn secondary sm">Copy URL</button>
+            <button type="button" id="openNewPlanBtn" class="btn primary sm">+ Add Plan</button>
+            <button type="button" id="openNewSlabBtn" class="btn secondary sm">+ Add Slab</button>
+          </div>
         </div>
 
-        <div class="card">
-          <div class="card-head">
-            <h3>Cameras, Access Control &amp; VDP Breakdown</h3>
-            <div class="filter-bar">
-              <input id="otherDeviceSearchInput" type="search" placeholder="Search UID, org, or hardware ID..." aria-label="Search other devices" />
-              <select id="otherCategoryFilter" aria-label="Filter device categories">
-                <option value="all">All Non-NVR Categories</option>
+        <div class="subtab-bar" role="tablist" aria-label="Billing console sections">
+          <button type="button" class="subtab-btn active" data-subtab-group="billing" data-subtab="orders">Customers &amp; Invoices</button>
+          <button type="button" class="subtab-btn" data-subtab-group="billing" data-subtab="plans">Plans &amp; Channel Slabs</button>
+          <button type="button" class="subtab-btn" data-subtab-group="billing" data-subtab="gateways">Gateways &amp; Tax</button>
+          <button type="button" class="subtab-btn" data-subtab-group="billing" data-subtab="smtp">SMTP &amp; Health Alerts</button>
+        </div>
+
+        <div class="subtab-pane" data-subtab-group="billing" data-subtab-pane="orders">
+          <div class="card">
+            <h3>Registered Customers &amp; Camera Requirements</h3>
+            <div id="customerRegistrationsTable" class="table-wrap"></div>
+          </div>
+          <div class="card">
+            <h3>Self-Service Customer Orders &amp; Invoices</h3>
+            <div id="billingOrdersTable" class="table-wrap"></div>
+          </div>
+        </div>
+
+        <div id="adminBillingConfigGrid">
+          <div class="subtab-pane hidden" data-subtab-group="billing" data-subtab-pane="plans">
+            <div class="card">
+              <div class="card-head">
+                <h3>Configured Plans (Shown on /activate &amp; /register)</h3>
+                <button type="button" id="resetPlanFormBtn" class="btn primary sm">+ New Plan</button>
+              </div>
+              <div id="billingPlansTable" class="table-wrap"></div>
+            </div>
+            <div class="card">
+              <div class="card-head">
+                <h3>Channel Pricing Slabs (iVMS / NVR)</h3>
+                <button type="button" id="resetSlabFormBtn" class="btn secondary sm">+ New Slab</button>
+              </div>
+              <div id="channelSlabsTable" class="table-wrap"></div>
+            </div>
+          </div>
+
+          <form id="billingConfigForm" class="stack">
+            <div class="subtab-pane hidden" data-subtab-group="billing" data-subtab-pane="gateways">
+              <div class="grid-2">
+                <div class="card stack">
+                  <h3>Channel Slab Engine &amp; Tax / GST</h3>
+                  <div class="grid-2">
+                    <label>Active Payment Gateway
+                      <select name="gatewayProvider" id="cfgGatewayProvider">
+                        <option value="sandbox">Sandbox / Test Mode (No Real Card Charge)</option>
+                        <option value="razorpay">Razorpay (Cards, UPI, Netbanking)</option>
+                        <option value="stripe">Stripe Checkout (International Cards)</option>
+                      </select>
+                    </label>
+                    <label>Default Currency
+                      <select name="currency" id="cfgCurrency">
+                        <option value="INR">INR (₹)</option>
+                        <option value="USD">USD ($)</option>
+                        <option value="EUR">EUR (€)</option>
+                        <option value="GBP">GBP (£)</option>
+                      </select>
+                    </label>
+                  </div>
+                  <div class="grid-2">
+                    <label>Channel Slab Strategy
+                      <select name="slabPricingStrategy" id="cfgSlabStrategy">
+                        <option value="graduated">Graduated Tiers (Progressive per-channel rate)</option>
+                        <option value="volume_unit">Volume Bracket (All channels at bracket rate)</option>
+                        <option value="flat_slab_pack">Flat Capacity Pack (Up to 8 / 16 / 32 CH)</option>
+                      </select>
+                    </label>
+                    <label>One-Time Base Installation Fee <input name="baseInstallationAmount" id="cfgBaseInstallFee" type="number" step="0.01" min="0" value="1500" /></label>
+                  </div>
+                  <div class="grid-3">
+                    <label>Min CH <input name="minChannels" id="cfgMinChannels" type="number" min="1" value="1" /></label>
+                    <label>Max CH <input name="maxChannels" id="cfgMaxChannels" type="number" min="1" value="256" /></label>
+                    <label>Default CH <input name="defaultChannels" id="cfgDefaultChannels" type="number" min="1" value="8" /></label>
+                  </div>
+                  <div class="grid-2">
+                    <label>Tax Label (GST / VAT) <input name="taxLabel" id="cfgTaxLabel" placeholder="GST" value="GST" /></label>
+                    <label>Tax Rate % (0 = No Tax) <input name="taxRatePct" id="cfgTaxRatePct" type="number" step="0.01" min="0" max="50" value="0" /></label>
+                  </div>
+                  <label class="check-row"><input type="checkbox" name="taxInclusive" id="cfgTaxInclusive" /> Prices already include tax (Tax-Inclusive)</label>
+                  <label class="check-row"><input type="checkbox" name="allowSelfServiceCheckout" id="cfgAllowCheckout" checked /> Enable Self-Service Online Checkout</label>
+                  <label class="check-row"><input type="checkbox" name="autoExtendFromCurrentExpiry" id="cfgAutoExtend" checked /> Extend from remaining active expiry date on renewal</label>
+                </div>
+
+                <div class="card stack">
+                  <h3>Payment Gateway Credentials &amp; Checkout Copy</h3>
+                  <div class="grid-2">
+                    <label>Razorpay Key ID <input name="razorpayKeyId" id="cfgRzpKeyId" placeholder="rzp_live_..." /></label>
+                    <label>Razorpay Key Secret <span id="rzpSecretStatus" class="small"></span> <input name="razorpayKeySecret" id="cfgRzpSecret" type="password" placeholder="Leave blank to keep existing" /></label>
+                  </div>
+                  <label>Razorpay Webhook Secret <span id="rzpWebhookStatus" class="small"></span> <input name="razorpayWebhookSecret" id="cfgRzpWebhook" type="password" placeholder="Leave blank to keep existing" /></label>
+                  <div class="grid-2">
+                    <label>Stripe Publishable Key <input name="stripePublishableKey" id="cfgStripePub" placeholder="pk_live_..." /></label>
+                    <label>Stripe Secret Key <span id="stripeSecretStatus" class="small"></span> <input name="stripeSecretKey" id="cfgStripeSecret" type="password" placeholder="Leave blank to keep existing" /></label>
+                  </div>
+                  <label>Stripe Webhook Secret <span id="stripeWebhookStatus" class="small"></span> <input name="stripeWebhookSecret" id="cfgStripeWebhook" type="password" placeholder="Leave blank to keep existing" /></label>
+                  <div class="grid-2">
+                    <label>Razorpay Webhook URL
+                      <div class="row-gap">
+                        <input id="webhookRzpUrl" readonly />
+                        <button type="button" id="copyRzpWebhookBtn" class="btn secondary sm">Copy</button>
+                      </div>
+                    </label>
+                    <label>Stripe Webhook URL
+                      <div class="row-gap">
+                        <input id="webhookStripeUrl" readonly />
+                        <button type="button" id="copyStripeWebhookBtn" class="btn secondary sm">Copy</button>
+                      </div>
+                    </label>
+                  </div>
+                  <div class="grid-2">
+                    <label>Checkout Company Name <input name="companyName" id="cfgCompanyName" placeholder="Vigil Security Systems" /></label>
+                    <label>Checkout Support Email <input name="supportEmail" id="cfgSupportEmail" placeholder="support@example.com" /></label>
+                  </div>
+                  <div class="grid-2">
+                    <label>Support Phone <input name="supportPhone" id="cfgSupportPhone" placeholder="+91-..." /></label>
+                    <label>Terms URL <input name="termsUrl" id="cfgTermsUrl" placeholder="https://..." /></label>
+                  </div>
+                  <label>Checkout Headline <input name="landingTitle" id="cfgLandingTitle" placeholder="Register &amp; Activate Your Vigil iVMS / NVR License" /></label>
+                  <label>Checkout Subtitle <textarea name="landingSubtitle" id="cfgLandingSubtitle" rows="2"></textarea></label>
+                </div>
+              </div>
+              <div class="card row-gap" style="justify-content:space-between;">
+                <div id="billingConfigMsg" class="small muted">Changes apply immediately across /activate and billing quotes.</div>
+                <button type="submit" class="btn primary">Save Gateway, Tax &amp; SMTP Settings</button>
+              </div>
+            </div>
+
+            <div class="subtab-pane hidden" data-subtab-group="billing" data-subtab-pane="smtp">
+              <div class="grid-2">
+                <div class="card stack">
+                  <h3>SMTP Mailer Service</h3>
+                  <div class="grid-2">
+                    <label>SMTP Host <input name="smtpHost" id="cfgSmtpHost" placeholder="smtp.gmail.com" /></label>
+                    <label>SMTP Port <input name="smtpPort" id="cfgSmtpPort" type="number" min="1" max="65535" value="587" /></label>
+                  </div>
+                  <div class="grid-2">
+                    <label>Security Mode
+                      <select name="smtpSecure" id="cfgSmtpSecure">
+                        <option value="starttls">STARTTLS (Port 587)</option>
+                        <option value="tls">Implicit SSL/TLS (Port 465)</option>
+                        <option value="none">Plain (Port 25)</option>
+                      </select>
+                    </label>
+                    <label>SMTP Username <input name="smtpUser" id="cfgSmtpUser" placeholder="alerts@company.com" /></label>
+                  </div>
+                  <div class="grid-2">
+                    <label>SMTP Password <span id="smtpPassStatus" class="small"></span> <input name="smtpPass" id="cfgSmtpPass" type="password" placeholder="Leave blank to keep existing" /></label>
+                    <label>From Name <input name="smtpFromName" id="cfgSmtpFromName" placeholder="Vigil Portal" /></label>
+                  </div>
+                  <label>From Email Address <input name="smtpFromEmail" id="cfgSmtpFromEmail" type="email" placeholder="noreply@company.com" /></label>
+                  <hr />
+                  <div class="row-gap">
+                    <input id="smtpTestToInput" type="email" placeholder="Send test email to..." style="flex:1;" />
+                    <button type="button" id="sendTestEmailBtn" class="btn secondary sm">Send Test Email</button>
+                  </div>
+                  <div id="smtpTestMsg" class="small muted"></div>
+                </div>
+
+                <div class="card stack">
+                  <h3>Automated Expiry Reminders &amp; NVR Health Alerts</h3>
+                  <label class="check-row"><input type="checkbox" name="enableExpiryReminders" id="cfgEnableExpiry" checked /> Send automated license expiry warnings (30d / 7d / 1d before expiry)</label>
+                  <label class="check-row"><input type="checkbox" name="enableHealthAlerts" id="cfgEnableHealthAlerts" checked /> Send proactive offline NVR &amp; storage/CPU health alerts</label>
+                  <div class="grid-2">
+                    <label>Offline Alert After (Minutes) <input name="offlineAlertMinutes" id="cfgOfflineMinutes" type="number" min="1" max="1440" value="15" /></label>
+                    <label>Ops Alert Email Override <input name="alertEmailTo" id="cfgAlertEmailTo" type="email" placeholder="noc@company.com (optional)" /></label>
+                  </div>
+                  <div class="grid-2">
+                    <label>Disk Usage Alert Threshold (%) <input name="diskAlertPct" id="cfgDiskAlertPct" type="number" min="50" max="100" value="90" /></label>
+                    <label>CPU Usage Alert Threshold (%) <input name="cpuAlertPct" id="cfgCpuAlertPct" type="number" min="50" max="100" value="95" /></label>
+                  </div>
+                  <hr />
+                  <div class="row-gap" style="justify-content:space-between;">
+                    <button type="button" id="runMonitorChecksBtn" class="btn secondary sm">Run Expiry &amp; Health Checks Now</button>
+                    <button type="submit" class="btn primary">Save SMTP &amp; Alert Settings</button>
+                  </div>
+                  <div id="monitorCheckMsg" class="small muted"></div>
+                </div>
+              </div>
+            </div>
+          </form>
+        </div>
+      </section>
+
+      <!-- 6. Users, Orgs & Security -->
+      <section id="tab-admin" class="tab-panel hidden">
+        <div class="page-header">
+          <div class="page-header-copy">
+            <h3>Users, Organizations &amp; Security</h3>
+            <p>Manage portal operators, multi-tenant customer/partner organizations, device sharing ACLs, 2FA, audit ledger, and branding.</p>
+          </div>
+          <div class="page-actions">
+            <button type="button" class="btn primary sm" data-open-modal="modalCreateUser">+ Create User</button>
+            <button type="button" class="btn secondary sm" data-open-modal="modalShareDevice">+ Share Device</button>
+            <button type="button" class="btn secondary sm" data-open-modal="modalCreateOrg">+ Create Org</button>
+            <button type="button" class="btn secondary sm" data-open-modal="modalPartnerGrant">Partner Access</button>
+          </div>
+        </div>
+
+        <div class="subtab-bar" role="tablist" aria-label="Administration sections">
+          <button type="button" class="subtab-btn active" data-subtab-group="admin" data-subtab="users">Portal Users</button>
+          <button type="button" class="subtab-btn" data-subtab-group="admin" data-subtab="orgs">Orgs &amp; Partners</button>
+          <button type="button" class="subtab-btn" data-subtab-group="admin" data-subtab="security">Sharing, API &amp; Audit</button>
+          <button type="button" class="subtab-btn" data-subtab-group="admin" data-subtab="branding">2FA &amp; Public Branding</button>
+        </div>
+
+        <div class="subtab-pane" data-subtab-group="admin" data-subtab-pane="users">
+          <div class="card">
+            <div class="card-head">
+              <h3>Users &amp; Connected NVRs</h3>
+              <div class="filter-bar" style="margin-bottom:0;">
+                <input id="userSearchInput" type="search" placeholder="Search name, email, role, org, or NVR UID..." aria-label="Search users" />
+              </div>
+            </div>
+            <div id="usersTable" class="table-wrap"></div>
+          </div>
+        </div>
+
+        <div class="subtab-pane hidden" data-subtab-group="admin" data-subtab-pane="orgs">
+          <div class="card">
+            <div class="card-head">
+              <h3>Customer &amp; Partner Organizations</h3>
+              <div class="row-gap">
+                <button type="button" class="btn primary sm" data-open-modal="modalCreateOrg">+ New Organization</button>
+                <button type="button" class="btn secondary sm" data-open-modal="modalPartnerGrant">Partner Consent Grant</button>
+              </div>
+            </div>
+            <div id="orgsTable" class="table-wrap"></div>
+          </div>
+        </div>
+
+        <div class="subtab-pane hidden" data-subtab-group="admin" data-subtab-pane="security">
+          <div class="card">
+            <div class="card-head">
+              <h3>Active Device Shares (Hik-Connect Style ACL)</h3>
+              <button type="button" class="btn primary sm" data-open-modal="modalShareDevice">+ Share Device</button>
+            </div>
+            <div id="sharesTable" class="table-wrap"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h3>Tamper-Evident Audit Trail (SHA-256 Chain)</h3>
+                <div id="auditVerifyResult" class="small muted"></div>
+              </div>
+              <div class="row-gap">
+                <button type="button" id="verifyAuditBtn" class="btn secondary sm">Verify SHA-256 Audit Ledger</button>
+                <button type="button" class="btn primary sm" data-open-modal="modalApiClient">+ New OpenAPI Key</button>
+              </div>
+            </div>
+            <div id="auditLogsTable" class="table-wrap"></div>
+          </div>
+        </div>
+
+        <div class="subtab-pane hidden" data-subtab-group="admin" data-subtab-pane="branding">
+          <div class="grid-2">
+            <div id="mfaCard" class="card stack">
+              <div class="card-head" style="margin-bottom:0;">
+                <div>
+                  <h3>Account Security · Authenticator 2FA (TOTP)</h3>
+                  <div class="small muted">Protect your sign-in using Google Authenticator, Authy, or Microsoft Authenticator.</div>
+                </div>
+                <span id="mfaStatusBadge" class="pill-badge">Checking...</span>
+              </div>
+              <div class="row-gap">
+                <button type="button" id="startMfaSetupBtn" class="btn secondary sm">Generate Authenticator Secret</button>
+              </div>
+              <div id="mfaSetupDetails" class="stack hidden">
+                <div class="grid-2">
+                  <label>Manual Setup Key (Base32)
+                    <div class="row-gap">
+                      <input id="mfaSecretText" readonly class="mono" />
+                      <button type="button" id="copyMfaSecretBtn" class="btn secondary sm">Copy Key</button>
+                    </div>
+                  </label>
+                  <label>OTPAuth URI
+                    <input id="mfaUriText" readonly class="mono" />
+                  </label>
+                </div>
+                <form id="enableMfaForm" class="row-gap">
+                  <label style="max-width:240px;">6-Digit Code from App <input id="mfaCodeInput" type="text" inputmode="numeric" maxlength="6" required placeholder="123456" /></label>
+                  <button type="submit" class="btn primary sm" style="margin-top:18px;">Verify &amp; Enable 2FA</button>
+                </form>
+              </div>
+              <div id="mfaMsg" class="small muted"></div>
+            </div>
+
+            <form id="companyProfileForm" class="card stack hidden">
+              <h3>Company Information &amp; Public Landing Settings</h3>
+              <p class="muted small">Displayed publicly on the landing page and inside NVR channel-limit upgrade prompts.</p>
+              <div class="grid-2">
+                <label>Company Legal Name <input id="cpCompanyName" name="companyName" required /></label>
+                <label>Portal Brand Name <input id="cpBrandName" name="brandName" required /></label>
+                <label>Tagline <input id="cpTagline" name="tagline" /></label>
+                <label>Support Hours <input id="cpSupportHours" name="supportHours" /></label>
+                <label>Support Phone <input id="cpSupportPhone" name="supportPhone" placeholder="+91-..." /></label>
+                <label>WhatsApp Number <input id="cpWhatsappNumber" name="whatsappNumber" placeholder="+91-..." /></label>
+                <label>Support Email <input id="cpSupportEmail" name="supportEmail" type="email" /></label>
+                <label>Website URL <input id="cpWebsite" name="website" placeholder="https://vigil.absnet.in" /></label>
+              </div>
+              <label>Office Address / Coverage <input id="cpAddress" name="address" /></label>
+              <label>About Summary <textarea id="cpAboutText" name="aboutText" rows="2"></textarea></label>
+              <div class="row-gap">
+                <button type="submit" class="btn primary">Save Public Company Info</button>
+                <span id="companyProfileStatus" class="muted small"></span>
+              </div>
+            </form>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <nav id="mobileBottomNav" class="mobile-bottom-nav" aria-label="Mobile quick navigation">
+      <button type="button" class="bottom-nav-btn active" data-tab="overview">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="3" y="3" width="7" height="7" rx="1" /><rect x="14" y="3" width="7" height="7" rx="1" /><rect x="3" y="14" width="7" height="7" rx="1" /><rect x="14" y="14" width="7" height="7" rx="1" />
+        </svg>
+        <span>Overview</span>
+      </button>
+      <button type="button" class="bottom-nav-btn" data-tab="devices">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="2" y="4" width="20" height="6" rx="1.5" /><rect x="2" y="14" width="20" height="6" rx="1.5" /><circle cx="6" cy="7" r="1" fill="currentColor" /><circle cx="6" cy="17" r="1" fill="currentColor" />
+        </svg>
+        <span>Devices</span>
+      </button>
+      <button type="button" class="bottom-nav-btn" data-tab="acs">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="4" y="11" width="16" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" />
+        </svg>
+        <span>Access</span>
+      </button>
+      <button type="button" class="bottom-nav-btn" data-tab="billing">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="2" y="5" width="20" height="14" rx="2" /><line x1="2" y1="10" x2="22" y2="10" />
+        </svg>
+        <span>Billing</span>
+      </button>
+      <button type="button" class="bottom-nav-btn" data-action="open-menu">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+          <circle cx="12" cy="5" r="1.5" fill="currentColor" /><circle cx="12" cy="12" r="1.5" fill="currentColor" /><circle cx="12" cy="19" r="1.5" fill="currentColor" />
+        </svg>
+        <span>More</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- Slide-Over Device Inspector Drawer -->
+  <div id="deviceInspectorCard" class="drawer-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="inspectorTitle">
+    <div class="inspector-drawer">
+      <div class="row-gap" style="justify-content:space-between;">
+        <div>
+          <strong id="inspectorTitle" style="font-size:17px;">Device Control Panel</strong>
+          <div id="inspectorSub" class="small muted"></div>
+        </div>
+        <button type="button" id="inspectorCloseBtn" class="btn secondary sm">Close</button>
+      </div>
+      <div class="row-gap">
+        <a id="inspectorOpenConsoleBtn" href="#" target="_blank" rel="noopener" class="btn primary sm hidden">Open NVR Console</a>
+        <a id="inspectorRenewBtn" href="/activate" target="_blank" rel="noopener" class="btn secondary sm">Upgrade / Renew License</a>
+        <button type="button" id="inspectorSyncBtn" class="btn secondary sm">Sync License</button>
+        <button type="button" id="inspectorBackupBtn" class="btn secondary sm">Backup Config</button>
+        <button type="button" id="inspectorPushOtaBtn" class="btn secondary sm">Push OTA Update</button>
+        <button type="button" id="inspectorRebootBtn" class="btn danger sm">Reboot Device</button>
+      </div>
+      <div id="inspectorMeta" class="inspector-grid"></div>
+      <div class="subcard row-gap" style="justify-content:space-between;">
+        <label class="inline-label small" style="flex:1;">Assign Site / Branch
+          <select id="inspectorSiteSelect"></select>
+        </label>
+        <button type="button" id="inspectorAssignSiteBtn" class="btn secondary sm">Assign Site</button>
+      </div>
+      <div id="inspectorCamerasWrap" class="hidden">
+        <div class="small muted">Connected Cameras / Channels (Telemetry Snapshot)</div>
+        <div id="inspectorCameras" class="cam-chips"></div>
+      </div>
+      <div class="stack">
+        <div>
+          <div class="small muted" style="margin-bottom:4px;">Recent Remote Commands &amp; Config Backups</div>
+          <div id="inspectorCmdsTable" class="table-wrap"></div>
+        </div>
+        <div>
+          <div class="small muted" style="margin-bottom:4px;">Recent Device Alerts</div>
+          <div id="inspectorAlertsTable" class="table-wrap"></div>
+        </div>
+      </div>
+      <div id="inspectorMsg" class="small muted"></div>
+    </div>
+  </div>
+
+  <!-- Clean Modal Host for All Separated Creation / Edit Forms & Invoices -->
+  <div id="modalOverlay" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="modalDialogTitle">
+    <div id="modalDialog" class="modal-dialog">
+      <div class="modal-head">
+        <h3 id="modalDialogTitle">Action</h3>
+        <button type="button" id="modalCloseBtn" class="btn secondary sm">Close</button>
+      </div>
+      <div class="modal-body">
+        <div id="modalBindNvr" class="modal-pane hidden stack">
+          <form id="claimNvrForm" class="stack">
+            <label>NVR Device UID <input name="device_uid" required placeholder="NVR-84CEEFB2" /></label>
+            <label>Verification Code <input name="verify_code" required placeholder="8-char Verification Code" /></label>
+            <label>Site Name (Optional) <input name="site_name" placeholder="Main Office NVR" /></label>
+            <button type="submit" class="btn primary">Bind Online Device</button>
+          </form>
+          <div id="claimResult" class="small muted"></div>
+        </div>
+
+        <div id="modalMintClaim" class="modal-pane hidden stack">
+          <form id="pairingTokenForm" class="stack">
+            <label>Hardware Category
+              <select name="category">
+                <option value="nvr">NVR / iVMS</option>
                 <option value="camera">IP Camera</option>
                 <option value="access_controller">Access Controller</option>
                 <option value="vdp_door_station">VDP Door Station</option>
-                <option value="vdp_indoor_monitor">VDP Indoor Monitor</option>
               </select>
-            </div>
-          </div>
-          <div id="otherDevicesTable" class="table-wrap"></div>
+            </label>
+            <button type="submit" class="btn primary">Mint Claim Code</button>
+          </form>
+          <pre id="pairingResult" class="code-box hidden"></pre>
         </div>
 
-        <div class="card">
-          <form id="createSiteForm" class="row-gap" style="align-items:flex-end;">
-            <label>Create Site / Branch <input name="name" required placeholder="Head Office / Warehouse A" /></label>
+        <div id="modalRegisterDevice" class="modal-pane hidden stack">
+          <form id="registerDeviceForm" class="stack">
+            <div class="grid-2">
+              <label>Device UID <input name="deviceUid" placeholder="VGL-CAM-01 (auto if blank)" /></label>
+              <label>Device Type
+                <select name="category">
+                  <option value="nvr">NVR / iVMS Server</option>
+                  <option value="camera" selected>IP Camera</option>
+                  <option value="access_controller">Access Controller</option>
+                  <option value="vdp_door_station">VDP Door Station</option>
+                  <option value="vdp_indoor_monitor">VDP Indoor Monitor</option>
+                </select>
+              </label>
+              <label>Protocol
+                <select name="protocol" id="regDeviceProtocol">
+                  <option value="isup5">ISUP 5.0 (Cloud P2P / NAT)</option>
+                  <option value="isapi">Hikvision ISAPI (REST + Webhooks)</option>
+                  <option value="onvif_ac">ONVIF (Video / Access)</option>
+                  <option value="sip">SIP VDP Intercom</option>
+                </select>
+              </label>
+              <label>ISUP 5.0 Encryption Key (Required for ISUP 5.0, min 8 chars) <input name="isupKey" placeholder="StrongKey#2026" /></label>
+            </div>
+            <button type="submit" class="btn primary">Connect &amp; Register Device</button>
+          </form>
+        </div>
+
+        <div id="modalCreateSite" class="modal-pane hidden stack">
+          <form id="createSiteForm" class="stack">
+            <label>Site / Branch Name <input name="name" required placeholder="Head Office / Warehouse A" /></label>
             <label>Address (Optional) <input name="address" placeholder="Plot 14, Industrial Area" /></label>
             <label>Timezone <input name="timezone" value="Asia/Kolkata" placeholder="Asia/Kolkata" /></label>
-            <button type="submit" class="btn secondary">Add Site</button>
+            <button type="submit" class="btn primary">Create Site</button>
             <span id="siteMsg" class="small muted"></span>
           </form>
         </div>
 
-        <form id="registerDeviceForm" class="card stack">
-          <h3>Add Device to Unified Ecosystem</h3>
-          <div class="grid-2">
-            <label>Device UID <input name="deviceUid" placeholder="VGL-CAM-01 (auto if blank)" /></label>
-            <label>Device Type
-              <select name="category">
-                <option value="nvr">NVR / iVMS Server</option>
-                <option value="camera" selected>IP Camera</option>
-                <option value="access_controller">Access Controller</option>
-                <option value="vdp_door_station">VDP Door Station</option>
-                <option value="vdp_indoor_monitor">VDP Indoor Monitor</option>
-              </select>
-            </label>
-            <label>Protocol
-              <select name="protocol" id="regDeviceProtocol">
-                <option value="isup5">ISUP 5.0 (Cloud P2P / NAT)</option>
-                <option value="isapi">Hikvision ISAPI (REST + Webhooks)</option>
-                <option value="onvif_ac">ONVIF (Video / Access)</option>
-                <option value="sip">SIP VDP Intercom</option>
-              </select>
-            </label>
-            <label>ISUP 5.0 Encryption Key (Required for ISUP 5.0, min 8 chars) <input name="isupKey" placeholder="StrongKey#2026" /></label>
-          </div>
-          <div>
-            <button type="submit" class="btn primary">Connect &amp; Register Device</button>
-          </div>
-        </form>
-      </section>
-
-      <section id="tab-users" class="tab-panel hidden">
-        <div class="grid-2">
-          <form id="createUserForm" class="card stack">
-            <h3>Provision Portal Operator / User</h3>
-            <label>Organization <select id="userOrgSelect" name="orgId"></select></label>
-            <div class="grid-2">
-              <label>Full Name <input name="fullName" required placeholder="Rahul Verma" /></label>
-              <label>Email <input name="email" type="email" required placeholder="operator@company.com" /></label>
-            </div>
-            <div class="grid-2">
-              <label>Role
-                <select name="role">
-                  <option value="operator">Operator (Live + PTZ + Unlock)</option>
-                  <option value="org_owner">Customer Owner (org_owner)</option>
-                  <option value="viewer">Read-Only Viewer</option>
-                  <option value="partner_admin">Partner Admin</option>
-                </select>
-              </label>
-              <label>Initial Password <input name="password" type="password" required minlength="10" placeholder="Min 10 chars, upper+lower+digit" /></label>
-            </div>
-            <button type="submit" class="btn primary">Create Portal User</button>
-            <div id="createUserMsg" class="small muted"></div>
-          </form>
-
-          <form id="shareNvrForm" class="card stack">
-            <h3>Grant / Share NVR Access to User</h3>
-            <label>NVR
-              <select id="shareNvrSelect" name="deviceId" required></select>
-            </label>
-            <label>User Email
-              <input id="shareUserEmail" name="recipientEmail" type="email" required list="shareUserList" placeholder="user@company.com" />
-              <datalist id="shareUserList"></datalist>
-            </label>
-            <label>Access Validity
-              <select name="validHours">
-                <option value="0">Permanent (10 Years)</option>
-                <option value="24">24 Hours</option>
-                <option value="168">7 Days</option>
-              </select>
-            </label>
-            <div class="check-row">
-              <label class="inline-check"><input type="checkbox" name="canPlayback" checked /> Allow Playback</label>
-              <label class="inline-check"><input type="checkbox" name="canPtz" /> Allow PTZ</label>
-            </div>
-            <button type="submit" class="btn secondary">Share NVR Access</button>
-          </form>
-        </div>
-
-        <div class="card">
-          <div class="card-head">
-            <h3>Users &amp; Connected NVRs</h3>
-            <div class="filter-bar">
-              <input id="userSearchInput" type="search" placeholder="Search name, email, role, org, or NVR UID..." aria-label="Search users" />
-            </div>
-          </div>
-          <div id="usersTable" class="table-wrap"></div>
-        </div>
-      </section>
-
-      <section id="tab-acs" class="tab-panel hidden">
-        <div class="card">
-          <h3>Doors &amp; Instant Remote Unlock</h3>
-          <div id="doorsTable" class="table-wrap"></div>
-        </div>
-
-        <div class="card">
-          <h3>VDP Video Intercom Calls (Verify &amp; Unlock)</h3>
-          <div id="vdpCallsTable" class="table-wrap"></div>
-        </div>
-
-        <div class="grid-2">
-          <form id="createDoorForm" class="card stack">
-            <h3>Provision Access Door / VDP Relay</h3>
+        <div id="modalCreateDoor" class="modal-pane hidden stack">
+          <form id="createDoorForm" class="stack">
             <label>Controller / VDP Device <select id="doorDeviceSelect" name="deviceId"></select></label>
             <label>Door Name <input name="doorName" required placeholder="Main Lobby Turnstile" /></label>
             <div class="grid-2">
@@ -652,8 +1109,10 @@
             <label>SIP Extension (Optional VDP) <input name="sipExtension" placeholder="1001" /></label>
             <button type="submit" class="btn primary">Create Door</button>
           </form>
-          <form id="createPersonForm" class="card stack">
-            <h3>Authorized Door / Intercom Credentials</h3>
+        </div>
+
+        <div id="modalCreatePerson" class="modal-pane hidden stack">
+          <form id="createPersonForm" class="stack">
             <div class="grid-2">
               <label>Credential ID / Code <input name="employeeNo" required placeholder="KEY-101" /></label>
               <label>Holder Name <input name="fullName" required placeholder="Authorized Operator" /></label>
@@ -663,17 +1122,11 @@
               <label>RFID / Access Card No <input name="cardNo" placeholder="CARD-889911" /></label>
             </div>
             <button type="submit" class="btn primary">Provision Access Credential</button>
-            <div class="row-gap" style="margin-top:6px;">
-              <button type="button" id="flushSyncBtn" class="btn secondary sm">Sync Controllers</button>
-              <button type="button" id="forgiveApbBtn" class="btn secondary sm">Reset Anti-Passback</button>
-            </div>
-            <div id="acsStatusText" class="small muted"></div>
           </form>
         </div>
 
-        <div class="grid-2">
-          <form id="createLinkageRuleForm" class="card stack">
-            <h3>Cross-Device Event Linkage Rules</h3>
+        <div id="modalLinkageRule" class="modal-pane hidden stack">
+          <form id="createLinkageRuleForm" class="stack">
             <label>Rule Name <input name="ruleName" required placeholder="Door Forced → PTZ Preset &amp; Siren" /></label>
             <div class="grid-2">
               <label>Source Device (Trigger) <select id="linkageSourceDevice" name="sourceDeviceId"></select></label>
@@ -715,21 +1168,11 @@
             <button type="submit" class="btn primary">Create Linkage Rule</button>
             <div id="linkageRuleMsg" class="small muted"></div>
           </form>
-
-          <div class="card">
-            <h3>Active Event Linkage Rules</h3>
-            <div id="linkageRulesTable" class="table-wrap"></div>
-          </div>
         </div>
-      </section>
 
-      <section id="tab-licensing" class="tab-panel hidden">
-        <div class="grid-2">
-          <form id="onlineGrantForm" class="card stack">
-            <h3>Grant / Renew Online Device License</h3>
-            <label>Select Registered Device
-              <select id="grantDeviceSelect" name="deviceId"></select>
-            </label>
+        <div id="modalOnlineGrant" class="modal-pane hidden stack">
+          <form id="onlineGrantForm" class="stack">
+            <label>Select Registered Device <select id="grantDeviceSelect" name="deviceId"></select></label>
             <label>Or Device UID <input id="grantDeviceUidInput" name="deviceUid" placeholder="VGL-XXXXXXXX" /></label>
             <div class="grid-2">
               <label>Plan Code
@@ -769,12 +1212,11 @@
             <button type="submit" class="btn primary">Apply Online License</button>
             <div id="onlineGrantMsg" class="small muted"></div>
           </form>
+        </div>
 
-          <form id="offlineKeyForm" class="card stack">
-            <h3>Generate Offline Key (Commercial VMS or Hardware NVR)</h3>
-            <label>Select Device (Optional Auto-Fill)
-              <select id="offlineDeviceSelect"></select>
-            </label>
+        <div id="modalOfflineKey" class="modal-pane hidden stack">
+          <form id="offlineKeyForm" class="stack">
+            <label>Select Device (Optional Auto-Fill) <select id="offlineDeviceSelect"></select></label>
             <div class="grid-2">
               <label>Edition Mode
                 <select name="deploymentMode" id="offlineDeploymentMode">
@@ -807,52 +1249,32 @@
           </form>
         </div>
 
-        <form id="provisionHardwareForm" class="card stack">
-          <h3>Factory Non-Commercial Hardware NVR Provisioning (Pre-Installed Appliances)</h3>
-          <div class="small muted">Provision a 4/8/16/32/64-channel non-commercial NVR box before shipping. Generates a permanent hardware-locked factory key (zero trial/subscription nags; strictly locked to your NVR hardware ID).</div>
-          <div class="grid-3">
-            <label>Hardware NVR Model / Channels
-              <select id="factoryChannels" name="channels">
-                <option value="4">4-Channel NVR (Lifetime)</option>
-                <option value="8" selected>8-Channel NVR (Lifetime)</option>
-                <option value="16">16-Channel NVR (Lifetime)</option>
-                <option value="32">32-Channel NVR (Lifetime)</option>
-                <option value="64">64-Channel NVR (Lifetime)</option>
-              </select>
-            </label>
+        <div id="modalProvisionHw" class="modal-pane hidden stack">
+          <form id="provisionHardwareForm" class="stack">
+            <div class="small muted">Provision a 4/8/16/32/64-channel non-commercial NVR box before shipping. Generates a permanent hardware-locked factory key.</div>
+            <div class="grid-2">
+              <label>Hardware NVR Model / Channels
+                <select id="factoryChannels" name="channels">
+                  <option value="4">4-Channel NVR (Lifetime)</option>
+                  <option value="8" selected>8-Channel NVR (Lifetime)</option>
+                  <option value="16">16-Channel NVR (Lifetime)</option>
+                  <option value="32">32-Channel NVR (Lifetime)</option>
+                  <option value="64">64-Channel NVR (Lifetime)</option>
+                </select>
+              </label>
+              <label>Device UID (Optional) <input id="factoryDeviceUid" name="deviceUid" placeholder="Auto-generated VGL-NVR-..." /></label>
+            </div>
             <label>Factory Hardware Machine ID <input id="factoryHardwareId" name="hardwareId" required placeholder="min 16 hex chars from NVR box" /></label>
-            <label>Device UID (Optional) <input id="factoryDeviceUid" name="deviceUid" placeholder="Auto-generated VGL-NVR-..." /></label>
-          </div>
-          <div class="row-gap">
-            <label style="flex:1;">Site / Appliance Model Label <input id="factorySiteName" name="siteName" placeholder="e.g. Vigil 8CH Box SN-1042" /></label>
+            <label>Site / Appliance Model Label <input id="factorySiteName" name="siteName" placeholder="e.g. Vigil 8CH Box SN-1042" /></label>
             <button type="submit" class="btn primary">Provision Factory Hardware Key</button>
-          </div>
-          <div id="provisionHardwareMsg" class="small muted"></div>
-          <pre id="factoryKeyOut" class="code-box hidden"></pre>
-        </form>
-        <div class="card">
-          <h3>Active Device Licenses</h3>
-          <div id="licensesTable" class="table-wrap"></div>
-        </div>
-        <div class="card">
-          <h3>Issued Air-Gap Offline Keys (VGL1.)</h3>
-          <div id="offlineKeysTable" class="table-wrap"></div>
+            <div id="provisionHardwareMsg" class="small muted"></div>
+            <pre id="factoryKeyOut" class="code-box hidden"></pre>
+          </form>
         </div>
 
-        <div class="grid-2">
-          <form id="uploadOtaBundleForm" class="card stack">
-            <h3>Upload NVR OTA Package (.tar.gz) Directly</h3>
-            <div class="small muted">Upload a built <code>nvr-bundle.tar.gz</code> or custom NVR patch directly from your browser. It is SHA-256 hashed, Ed25519 signed, and ready for individual or fleet NVR push.</div>
-            <div class="grid-2">
-              <div class="stat-pill">
-                <strong>Windows OTA Channel</strong>
-                <span id="otaWindowsStatus">Checking published bundle...</span>
-              </div>
-              <div class="stat-pill">
-                <strong>Linux / Raspberry Pi OTA Channel</strong>
-                <span id="otaLinuxStatus">Checking published bundle...</span>
-              </div>
-            </div>
+        <div id="modalUploadOta" class="modal-pane hidden stack">
+          <form id="uploadOtaBundleForm" class="stack">
+            <div class="small muted">Upload a built <code>nvr-bundle.tar.gz</code> archive. It is SHA-256 hashed, Ed25519 signed, and ready for individual or fleet rollout.</div>
             <div class="grid-2">
               <label>Target Platform / Channel
                 <select id="otaUploadChannel">
@@ -871,17 +1293,18 @@
             <label>Target Scope
               <select id="otaUploadScope">
                 <option value="fleet">Fleet Default (Available for Matching Channel)</option>
-                <option value="selected">Pin Only to Checked NVRs Below</option>
+                <option value="selected">Pin Only to Checked NVRs in Rollout Table</option>
               </select>
             </label>
             <label>Changelog / Notes <input id="otaUploadNotes" placeholder="What changed in this package" /></label>
             <button type="submit" class="btn primary">Upload &amp; Sign OTA Package</button>
             <div id="uploadOtaMsg" class="small muted"></div>
           </form>
+        </div>
 
-          <form id="publishOtaForm" class="card stack">
-            <h3>Or Register External GitHub OTA URL</h3>
-            <div class="small muted">Link an HTTPS GitHub Release or trigger CI via <code>POST /api/v1/ota/upload</code> (<code>X-Vigil-Ota-Key</code>).</div>
+        <div id="modalPublishOta" class="modal-pane hidden stack">
+          <form id="publishOtaForm" class="stack">
+            <div class="small muted">Link an external HTTPS GitHub Release or register an already-hosted signed archive.</div>
             <div class="grid-2">
               <label>Component
                 <select name="component">
@@ -897,209 +1320,16 @@
               <label>Git Commit (Optional) <input name="commit" placeholder="abc123def456" /></label>
               <label>SHA-256 Digest <input name="sha256" required placeholder="64-character hex checksum" /></label>
             </div>
-            <label>Release Download URL (HTTPS or uploaded path) <input name="downloadUrl" required placeholder="https://github.com/org/repo/releases/download/..." /></label>
+            <label>Release Download URL <input name="downloadUrl" required placeholder="https://github.com/org/repo/releases/download/..." /></label>
             <label>Release Notes <input name="notes" placeholder="Security patches and iVMS enhancements" /></label>
             <button type="submit" class="btn primary">Publish Signed OTA Release</button>
             <div id="publishOtaMsg" class="small muted"></div>
           </form>
         </div>
 
-        <div id="otaRolloutCard" class="card stack">
-          <div class="row-gap" style="justify-content:space-between;">
-            <div>
-              <h3 style="margin:0;">Per-NVR OTA Update Rollout (Selective / Individual NVRs)</h3>
-              <div class="small muted">Select a package below and update individual NVRs, checked groups, or your entire online fleet without interrupting video relay config.</div>
-            </div>
-          </div>
-          <div class="row-gap">
-            <label style="min-width:260px;flex:1;">Selected OTA Package to Push / Pin
-              <select id="otaReleaseSelect"></select>
-            </label>
-            <button type="button" id="pushCheckedOtaBtn" class="btn primary sm" style="margin-top:18px;">Push to Checked NVRs</button>
-            <button type="button" id="pinCheckedOtaBtn" class="btn secondary sm" style="margin-top:18px;">Pin Without Reboot</button>
-            <button type="button" id="pushOnlineOtaBtn" class="btn secondary sm" style="margin-top:18px;">Push to All Online NVRs</button>
-          </div>
-          <div id="otaPushMsg" class="small muted"></div>
-          <div id="otaDevicesTable" class="table-wrap"></div>
-        </div>
-
-        <div class="card stack">
-          <h3>Published OTA Releases &amp; Signing Public Key</h3>
-          <pre id="otaPubKeyBox" class="code-box hidden"></pre>
-          <div id="otaReleasesTable" class="table-wrap"></div>
-        </div>
-
-        <form id="companyProfileForm" class="card stack hidden">
-          <h3>Company Information &amp; Public Landing Page Settings</h3>
-          <p class="muted small">Displayed publicly on the Vigil Portal landing page and inside NVR channel-limit upgrade alerts.</p>
-          <div class="grid-2">
-            <label>Company Legal Name <input id="cpCompanyName" name="companyName" required /></label>
-            <label>Portal Brand Name <input id="cpBrandName" name="brandName" required /></label>
-            <label>Tagline <input id="cpTagline" name="tagline" /></label>
-            <label>Support Hours <input id="cpSupportHours" name="supportHours" /></label>
-            <label>Support Phone <input id="cpSupportPhone" name="supportPhone" placeholder="+91-..." /></label>
-            <label>WhatsApp Number <input id="cpWhatsappNumber" name="whatsappNumber" placeholder="+91-..." /></label>
-            <label>Support Email <input id="cpSupportEmail" name="supportEmail" type="email" /></label>
-            <label>Website URL <input id="cpWebsite" name="website" placeholder="https://vigil.absnet.in" /></label>
-          </div>
-          <label>Office Address / Coverage <input id="cpAddress" name="address" /></label>
-          <label>About Summary <textarea id="cpAboutText" name="aboutText" rows="2"></textarea></label>
-          <div class="row-gap">
-            <button type="submit" class="btn primary">Save Public Company Info</button>
-            <span id="companyProfileStatus" class="muted small"></span>
-          </div>
-        </form>
-      </section>
-
-      <section id="tab-billing" class="tab-panel hidden">
-        <div class="card row-gap" style="justify-content:space-between;flex-wrap:wrap;">
-          <div>
-            <strong>Customer Self-Service Registration, Channel Slab &amp; Payment Landing Page</strong>
-            <div class="small muted">Customers register their details, camera count, and select channel slab plans at <code>/activate</code> or <code>/register</code>.</div>
-          </div>
-          <div class="row-gap">
-            <a id="landingPreviewLink" href="/activate" target="_blank" rel="noopener" class="btn primary sm">Open Registration &amp; Pay (/activate)</a>
-            <button type="button" id="copyLandingUrlBtn" class="btn secondary sm">Copy URL</button>
-          </div>
-        </div>
-
-        <div id="adminBillingConfigGrid">
-        <div class="grid-2">
-          <form id="billingConfigForm" class="card stack">
-            <h3>Payment Gateway &amp; Landing Page Console</h3>
-            <div class="grid-2">
-              <label>Active Payment Gateway
-                <select name="gatewayProvider" id="cfgGatewayProvider">
-                  <option value="sandbox">Sandbox / Test Mode (No Real Card Charge)</option>
-                  <option value="razorpay">Razorpay (Cards, UPI, Netbanking)</option>
-                  <option value="stripe">Stripe Checkout (International Cards)</option>
-                </select>
-              </label>
-              <label>Default Currency
-                <select name="currency" id="cfgCurrency">
-                  <option value="INR">INR (₹)</option>
-                  <option value="USD">USD ($)</option>
-                  <option value="EUR">EUR (€)</option>
-                  <option value="GBP">GBP (£)</option>
-                </select>
-              </label>
-            </div>
-            <div class="grid-2">
-              <label>Channel Slab Strategy
-                <select name="slabPricingStrategy" id="cfgSlabStrategy">
-                  <option value="graduated">Graduated Tiers (Progressive per-channel rate)</option>
-                  <option value="volume_unit">Volume Bracket (All channels at bracket rate)</option>
-                  <option value="flat_slab_pack">Flat Capacity Pack (Up to 8 / 16 / 32 CH)</option>
-                </select>
-              </label>
-              <label>One-Time Base Installation Fee <input name="baseInstallationAmount" id="cfgBaseInstallFee" type="number" step="0.01" min="0" value="1500" /></label>
-            </div>
-            <div class="grid-2">
-              <label>Min / Max Channels
-                <div class="row-gap">
-                  <input name="minChannels" id="cfgMinChannels" type="number" min="1" value="1" />
-                  <input name="maxChannels" id="cfgMaxChannels" type="number" min="1" value="256" />
-                </div>
-              </label>
-              <label>Default Slider Channels <input name="defaultChannels" id="cfgDefaultChannels" type="number" min="1" value="8" /></label>
-            </div>
-            <div class="grid-2">
-              <label>Tax Label (GST / VAT) <input name="taxLabel" id="cfgTaxLabel" placeholder="GST" value="GST" /></label>
-              <label>Tax Rate % (0 = No Tax) <input name="taxRatePct" id="cfgTaxRatePct" type="number" step="0.01" min="0" max="50" value="0" /></label>
-            </div>
-            <label class="check-row"><input type="checkbox" name="taxInclusive" id="cfgTaxInclusive" /> Prices already include tax (Tax-Inclusive)</label>
-            <div class="grid-2">
-              <label>Brand / Company Name <input name="companyName" id="cfgCompanyName" placeholder="Vigil Security Systems" /></label>
-              <label>Support Email <input name="supportEmail" id="cfgSupportEmail" placeholder="support@example.com" /></label>
-            </div>
-            <div class="grid-2">
-              <label>Support Phone <input name="supportPhone" id="cfgSupportPhone" placeholder="+91-..." /></label>
-              <label>Terms URL (Optional) <input name="termsUrl" id="cfgTermsUrl" placeholder="https://..." /></label>
-            </div>
-            <label>Landing Headline <input name="landingTitle" id="cfgLandingTitle" placeholder="Register &amp; Activate Your Vigil iVMS / NVR License" /></label>
-            <label>Landing Subtitle <textarea name="landingSubtitle" id="cfgLandingSubtitle" rows="2"></textarea></label>
-
-            <div class="grid-2">
-              <label>Razorpay Key ID <input name="razorpayKeyId" id="cfgRzpKeyId" placeholder="rzp_live_..." /></label>
-              <label>Razorpay Key Secret <span id="rzpSecretStatus" class="small"></span> <input name="razorpayKeySecret" id="cfgRzpSecret" type="password" placeholder="Leave blank to keep existing" /></label>
-            </div>
-            <label>Razorpay Webhook Secret <span id="rzpWebhookStatus" class="small"></span> <input name="razorpayWebhookSecret" id="cfgRzpWebhook" type="password" placeholder="Leave blank to keep existing" /></label>
-
-            <div class="grid-2">
-              <label>Stripe Publishable Key <input name="stripePublishableKey" id="cfgStripePub" placeholder="pk_live_..." /></label>
-              <label>Stripe Secret Key <span id="stripeSecretStatus" class="small"></span> <input name="stripeSecretKey" id="cfgStripeSecret" type="password" placeholder="Leave blank to keep existing" /></label>
-            </div>
-            <label>Stripe Webhook Secret <span id="stripeWebhookStatus" class="small"></span> <input name="stripeWebhookSecret" id="cfgStripeWebhook" type="password" placeholder="Leave blank to keep existing" /></label>
-
-            <label class="check-row"><input type="checkbox" name="allowSelfServiceCheckout" id="cfgAllowCheckout" checked /> Enable Self-Service Online Checkout</label>
-            <label class="check-row"><input type="checkbox" name="autoExtendFromCurrentExpiry" id="cfgAutoExtend" checked /> Extend from remaining active expiry date on renewal</label>
-
-            <hr />
-            <strong>SMTP Email Service (OTPs, Invoices &amp; Expiry Alerts)</strong>
-            <div class="grid-2">
-              <label>SMTP Host <input name="smtpHost" id="cfgSmtpHost" placeholder="smtp.gmail.com" /></label>
-              <label>SMTP Port <input name="smtpPort" id="cfgSmtpPort" type="number" min="1" max="65535" value="587" /></label>
-            </div>
-            <div class="grid-2">
-              <label>Security Mode
-                <select name="smtpSecure" id="cfgSmtpSecure">
-                  <option value="starttls">STARTTLS (Port 587)</option>
-                  <option value="tls">Implicit SSL/TLS (Port 465)</option>
-                  <option value="none">Plain (Port 25)</option>
-                </select>
-              </label>
-              <label>SMTP Username <input name="smtpUser" id="cfgSmtpUser" placeholder="alerts@company.com" /></label>
-            </div>
-            <div class="grid-2">
-              <label>SMTP Password <span id="smtpPassStatus" class="small"></span> <input name="smtpPass" id="cfgSmtpPass" type="password" placeholder="Leave blank to keep existing" /></label>
-              <label>From Name <input name="smtpFromName" id="cfgSmtpFromName" placeholder="Vigil Portal" /></label>
-            </div>
-            <label>From Email Address <input name="smtpFromEmail" id="cfgSmtpFromEmail" type="email" placeholder="noreply@company.com" /></label>
-
-            <hr />
-            <strong>Automated Alerts &amp; Expiry Monitoring</strong>
-            <label class="check-row"><input type="checkbox" name="enableExpiryReminders" id="cfgEnableExpiry" checked /> Send automated license expiry warnings (30d / 7d / 1d before expiry)</label>
-            <label class="check-row"><input type="checkbox" name="enableHealthAlerts" id="cfgEnableHealthAlerts" checked /> Send proactive offline NVR &amp; storage/CPU health alerts</label>
-            <div class="grid-2">
-              <label>Offline Alert After (Minutes) <input name="offlineAlertMinutes" id="cfgOfflineMinutes" type="number" min="1" max="1440" value="15" /></label>
-              <label>Ops Alert Email Override <input name="alertEmailTo" id="cfgAlertEmailTo" type="email" placeholder="noc@company.com (optional)" /></label>
-            </div>
-            <div class="grid-2">
-              <label>Disk Usage Alert Threshold (%) <input name="diskAlertPct" id="cfgDiskAlertPct" type="number" min="50" max="100" value="90" /></label>
-              <label>CPU Usage Alert Threshold (%) <input name="cpuAlertPct" id="cfgCpuAlertPct" type="number" min="50" max="100" value="95" /></label>
-            </div>
-
-            <hr />
-            <strong>Payment Webhook URLs (Paste into Razorpay / Stripe Dashboard)</strong>
-            <label>Razorpay Webhook URL
-              <div class="row-gap">
-                <input id="webhookRzpUrl" readonly />
-                <button type="button" id="copyRzpWebhookBtn" class="btn secondary sm">Copy</button>
-              </div>
-            </label>
-            <label>Stripe Webhook URL
-              <div class="row-gap">
-                <input id="webhookStripeUrl" readonly />
-                <button type="button" id="copyStripeWebhookBtn" class="btn secondary sm">Copy</button>
-              </div>
-            </label>
-
-            <button type="submit" class="btn primary">Save Gateway, Tax &amp; SMTP Settings</button>
-            <div class="row-gap" style="margin-top:6px;">
-              <input id="smtpTestToInput" type="email" placeholder="Send test email to..." />
-              <button type="button" id="sendTestEmailBtn" class="btn secondary sm">Send Test Email</button>
-              <button type="button" id="runMonitorChecksBtn" class="btn secondary sm">Run Expiry &amp; Health Checks Now</button>
-            </div>
-            <div id="smtpTestMsg" class="small muted"></div>
-            <div id="monitorCheckMsg" class="small muted"></div>
-            <div id="billingConfigMsg" class="small muted"></div>
-          </form>
-
-          <form id="billingPlanForm" class="card stack">
-            <div class="row-gap" style="justify-content:space-between;">
-              <h3 id="planFormHeading">Add / Edit Customer Plan</h3>
-              <button type="button" id="resetPlanFormBtn" class="btn secondary sm">New Plan</button>
-            </div>
+        <div id="modalBillingPlan" class="modal-pane hidden stack">
+          <form id="billingPlanForm" class="stack">
+            <div id="planFormHeading" class="small muted">Add or update a customer license plan shown on /activate &amp; /register.</div>
             <input type="hidden" name="id" id="planEditId" />
             <div class="grid-2">
               <label>Plan Code <input name="planCode" id="planCodeInput" required placeholder="ivms_onetime" /></label>
@@ -1120,7 +1350,7 @@
             </div>
             <div class="grid-2">
               <label>Duration (Days) <input name="durationDays" id="planDurationInput" type="number" value="365" min="1" /></label>
-              <label class="check-row" style="margin-top:20px;"><input type="checkbox" name="isLifetime" id="planLifetimeInput" /> Lifetime / One-Time</label>
+              <label class="check-row" style="margin-top:18px;"><input type="checkbox" name="isLifetime" id="planLifetimeInput" /> Lifetime / One-Time</label>
             </div>
             <div class="grid-2">
               <label>Default / Fixed Channels <input name="vmsChannels" id="planChannelsInput" type="number" value="32" min="1" /></label>
@@ -1128,7 +1358,7 @@
             </div>
             <div class="grid-2">
               <label>Badge Label (Optional) <input name="badge" id="planBadgeInput" placeholder="One-Time · iVMS" /></label>
-              <label class="check-row" style="margin-top:20px;"><input type="checkbox" name="includeBaseFee" id="planIncludeBaseInput" checked /> Include Base Installation Fee</label>
+              <label class="check-row" style="margin-top:18px;"><input type="checkbox" name="includeBaseFee" id="planIncludeBaseInput" checked /> Include Base Installation Fee</label>
             </div>
             <label class="check-row"><input type="checkbox" name="active" id="planActiveInput" checked /> Visible on Registration &amp; Checkout Page</label>
             <label>Description <input name="description" id="planDescInput" placeholder="Full Vigil iVMS &amp; mobile P2P cloud access" /></label>
@@ -1138,12 +1368,9 @@
           </form>
         </div>
 
-        <div class="grid-2">
-          <form id="channelSlabForm" class="card stack">
-            <div class="row-gap" style="justify-content:space-between;">
-              <h3 id="slabFormHeading">Add / Edit Channel Pricing Slab</h3>
-              <button type="button" id="resetSlabFormBtn" class="btn secondary sm">New Slab</button>
-            </div>
+        <div id="modalChannelSlab" class="modal-pane hidden stack">
+          <form id="channelSlabForm" class="stack">
+            <div id="slabFormHeading" class="small muted">Define camera channel range and pricing tier.</div>
             <input type="hidden" name="id" id="slabEditId" />
             <label>Slab Tier Label <input id="slabLabelInput" required placeholder="Starter Tier (1–8 CH)" /></label>
             <div class="grid-2">
@@ -1156,36 +1383,15 @@
             </div>
             <div class="grid-2">
               <label>Sort Order <input id="slabSortInput" type="number" value="10" /></label>
-              <label class="check-row" style="margin-top:20px;"><input type="checkbox" id="slabActiveInput" checked /> Active Slab</label>
+              <label class="check-row" style="margin-top:18px;"><input type="checkbox" id="slabActiveInput" checked /> Active Slab</label>
             </div>
             <button type="submit" class="btn primary">Save Channel Slab</button>
             <div id="channelSlabMsg" class="small muted"></div>
           </form>
-
-          <div class="card">
-            <h3>Channel Pricing Slabs (iVMS / NVR)</h3>
-            <div id="channelSlabsTable" class="table-wrap"></div>
-          </div>
         </div>
 
-        <div class="card">
-          <h3>Configured Plans (Shown on /activate &amp; /register)</h3>
-          <div id="billingPlansTable" class="table-wrap"></div>
-        </div>
-        </div>
-
-        <div class="card">
-          <h3>Registered Customers &amp; Camera Requirements</h3>
-          <div id="customerRegistrationsTable" class="table-wrap"></div>
-        </div>
-
-        <div class="card">
-          <h3>Self-Service Customer Orders &amp; Invoices</h3>
-          <div id="billingOrdersTable" class="table-wrap"></div>
-        </div>
-
-        <div id="invoiceModal" class="card hidden" style="border-color:var(--accent);">
-          <div class="row-gap" style="justify-content:space-between;margin-bottom:10px;">
+        <div id="invoiceModal" class="modal-pane hidden stack">
+          <div class="row-gap" style="justify-content:space-between;">
             <strong id="invTitle">License Invoice &amp; Activation Certificate</strong>
             <div class="row-gap">
               <button type="button" id="invPrintBtn" class="btn primary sm">Print Invoice</button>
@@ -1194,89 +1400,37 @@
           </div>
           <div id="invBody" class="code-box" style="white-space:pre-wrap;line-height:1.6;"></div>
         </div>
-      </section>
 
-      <section id="tab-orgs" class="tab-panel hidden">
-        <div class="grid-2">
-          <form id="createOrgForm" class="card stack">
-            <h3>Create Customer or Partner Organization</h3>
-            <label>Organization Name <input name="name" required placeholder="Acme Retail Logistics" /></label>
-            <label>Organization Type
-              <select name="orgType">
-                <option value="customer">Customer Tenant</option>
-                <option value="partner">System Integrator / Partner</option>
-              </select>
-            </label>
-            <button type="submit" class="btn primary">Create Organization</button>
-            <div id="createOrgMsg" class="small muted"></div>
-          </form>
-
-          <form id="partnerGrantForm" class="card stack">
-            <h3>Approve Temporary Partner Support Access</h3>
+        <div id="modalCreateUser" class="modal-pane hidden stack">
+          <form id="createUserForm" class="stack">
+            <label>Organization <select id="userOrgSelect" name="orgId"></select></label>
             <div class="grid-2">
-              <label>Partner Organization <select id="grantPartnerOrgSelect" name="partnerOrgId"></select></label>
-              <label>Support Scope
-                <select name="scope">
-                  <option value="config_read">Configuration Read / Diagnostics</option>
-                  <option value="firmware_ota">Firmware &amp; OTA Management</option>
-                  <option value="audit_read">Security &amp; Audit Read</option>
+              <label>Full Name <input name="fullName" required placeholder="Rahul Verma" /></label>
+              <label>Email <input name="email" type="email" required placeholder="operator@company.com" /></label>
+            </div>
+            <div class="grid-2">
+              <label>Role
+                <select name="role">
+                  <option value="operator">Operator (Live + PTZ + Unlock)</option>
+                  <option value="org_owner">Customer Owner (org_owner)</option>
+                  <option value="viewer">Read-Only Viewer</option>
+                  <option value="partner_admin">Partner Admin</option>
                 </select>
               </label>
+              <label>Initial Password <input name="password" type="password" required minlength="10" placeholder="Min 10 chars, upper+lower+digit" /></label>
             </div>
-            <div class="row-gap">
-              <label style="max-width:180px;">Duration (Hours) <input name="hours" type="number" min="1" max="168" value="4" /></label>
-              <button type="submit" class="btn primary" style="margin-top:18px;">Grant Temporary Partner Access</button>
-            </div>
-            <div id="partnerGrantMsg" class="small muted"></div>
+            <button type="submit" class="btn primary">Create Portal User</button>
+            <div id="createUserMsg" class="small muted"></div>
           </form>
         </div>
 
-        <div class="card">
-          <div class="card-head">
-            <h3>Customer &amp; Partner Organizations</h3>
-            <button type="button" class="btn secondary sm" data-goto-tab="users">Manage Users &amp; NVR Shares</button>
-          </div>
-          <div id="orgsTable" class="table-wrap"></div>
-        </div>
-      </section>
-
-      <section id="tab-security" class="tab-panel hidden">
-        <div id="mfaCard" class="card stack">
-          <div class="row-gap" style="justify-content:space-between;">
-            <div>
-              <h3 style="margin:0;">Account Security · Authenticator 2FA (TOTP)</h3>
-              <div class="small muted">Protect your Vigil Portal sign-in using Google Authenticator, Authy, or Microsoft Authenticator.</div>
-            </div>
-            <span id="mfaStatusBadge" class="pill-badge">Checking...</span>
-          </div>
-          <div class="row-gap">
-            <button type="button" id="startMfaSetupBtn" class="btn secondary sm">Generate Authenticator Secret</button>
-          </div>
-          <div id="mfaSetupDetails" class="stack hidden">
-            <div class="grid-2">
-              <label>Manual Setup Key (Base32)
-                <div class="row-gap">
-                  <input id="mfaSecretText" readonly class="mono" />
-                  <button type="button" id="copyMfaSecretBtn" class="btn secondary sm">Copy Key</button>
-                </div>
-              </label>
-              <label>OTPAuth URI
-                <input id="mfaUriText" readonly class="mono" />
-              </label>
-            </div>
-            <form id="enableMfaForm" class="row-gap">
-              <label style="max-width:240px;">6-Digit Code from App <input id="mfaCodeInput" type="text" inputmode="numeric" maxlength="6" required placeholder="123456" /></label>
-              <button type="submit" class="btn primary sm" style="margin-top:18px;">Verify &amp; Enable 2FA</button>
-            </form>
-          </div>
-          <div id="mfaMsg" class="small muted"></div>
-        </div>
-
-        <div class="grid-2">
-          <form id="shareDeviceForm" class="card stack">
-            <h3>Share Device Access (Hik-Connect Style ACL)</h3>
-            <label>Device <select id="shareDeviceSelect" name="deviceId"></select></label>
-            <label>Recipient Portal Email <input name="recipientEmail" type="email" required placeholder="operator@company.com" /></label>
+        <div id="modalShareDevice" class="modal-pane hidden stack">
+          <form id="shareDeviceForm" class="stack">
+            <label>Device / NVR <select id="shareDeviceSelect" name="deviceId"></select></label>
+            <label>Recipient Portal Email
+              <input id="shareUserEmail" name="recipientEmail" type="email" required list="shareUserList" placeholder="operator@company.com" />
+              <datalist id="shareUserList"></datalist>
+            </label>
             <div class="row-gap">
               <label class="check-row"><input type="checkbox" name="canLive" checked /> Live View</label>
               <label class="check-row"><input type="checkbox" name="canPlayback" checked /> Playback</label>
@@ -1287,81 +1441,53 @@
             <button type="submit" class="btn primary">Share Device</button>
             <div id="shareMsg" class="small muted"></div>
           </form>
+        </div>
 
-          <div class="card stack">
-            <form id="createApiClientForm" class="stack">
-              <h3>External Integration OpenAPI Client (HMAC-SHA256)</h3>
-              <label>Integration App Name <input name="appName" required placeholder="Building VMS / BMS Bridge" /></label>
-              <button type="submit" class="btn primary">Generate API Key + Secret</button>
-              <pre id="apiClientOut" class="code-box hidden"></pre>
-            </form>
-            <hr />
-            <div class="stack">
-              <h3 style="margin:0;">Tamper-Evident Audit Chain Integrity</h3>
-              <button type="button" id="verifyAuditBtn" class="btn secondary">Verify SHA-256 Audit Ledger</button>
-              <div id="auditVerifyResult" class="small muted"></div>
+        <div id="modalCreateOrg" class="modal-pane hidden stack">
+          <form id="createOrgForm" class="stack">
+            <label>Organization Name <input name="name" required placeholder="Acme Retail Logistics" /></label>
+            <label>Organization Type
+              <select name="orgType">
+                <option value="customer">Customer Tenant</option>
+                <option value="partner">System Integrator / Partner</option>
+              </select>
+            </label>
+            <button type="submit" class="btn primary">Create Organization</button>
+            <div id="createOrgMsg" class="small muted"></div>
+          </form>
+        </div>
+
+        <div id="modalPartnerGrant" class="modal-pane hidden stack">
+          <form id="partnerGrantForm" class="stack">
+            <label>Partner Organization <select id="grantPartnerOrgSelect" name="partnerOrgId"></select></label>
+            <div class="grid-2">
+              <label>Support Scope
+                <select name="scope">
+                  <option value="config_read">Configuration Read / Diagnostics</option>
+                  <option value="firmware_ota">Firmware &amp; OTA Management</option>
+                  <option value="audit_read">Security &amp; Audit Read</option>
+                </select>
+              </label>
+              <label>Duration (Hours) <input name="hours" type="number" min="1" max="168" value="4" /></label>
             </div>
-          </div>
+            <button type="submit" class="btn primary">Grant Temporary Partner Access</button>
+            <div id="partnerGrantMsg" class="small muted"></div>
+          </form>
         </div>
-        <div class="card">
-          <h3>Active Device Shares</h3>
-          <div id="sharesTable" class="table-wrap"></div>
-        </div>
-        <div class="card">
-          <h3>Audit Trail</h3>
-          <div id="auditLogsTable" class="table-wrap"></div>
-        </div>
-      </section>
-    </main>
 
-    <nav id="mobileBottomNav" class="mobile-bottom-nav" aria-label="Mobile quick navigation">
-      <button type="button" class="bottom-nav-btn active" data-tab="overview">
-        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <rect x="3" y="3" width="7" height="7" rx="1" />
-          <rect x="14" y="3" width="7" height="7" rx="1" />
-          <rect x="3" y="14" width="7" height="7" rx="1" />
-          <rect x="14" y="14" width="7" height="7" rx="1" />
-        </svg>
-        <span>Overview</span>
-      </button>
-      <button type="button" class="bottom-nav-btn" data-tab="nvrs">
-        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <rect x="2" y="4" width="20" height="6" rx="1.5" />
-          <rect x="2" y="14" width="20" height="6" rx="1.5" />
-          <circle cx="6" cy="7" r="1" fill="currentColor" />
-          <circle cx="6" cy="17" r="1" fill="currentColor" />
-        </svg>
-        <span>NVRs</span>
-      </button>
-      <button type="button" class="bottom-nav-btn" data-tab="users">
-        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
-          <circle cx="9" cy="7" r="4" />
-          <path d="M23 21v-2a4 4 0 0 0-3-3.87" />
-          <path d="M16 3.13a4 4 0 0 1 0 7.75" />
-        </svg>
-        <span>Users</span>
-      </button>
-      <button type="button" class="bottom-nav-btn" data-tab="fleet">
-        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M23 7l-7 5 7 5V7z" />
-          <rect x="1" y="5" width="15" height="14" rx="2" ry="2" />
-        </svg>
-        <span>Devices</span>
-      </button>
-      <button type="button" class="bottom-nav-btn" data-action="open-menu">
-        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-          <circle cx="12" cy="5" r="1.5" fill="currentColor" />
-          <circle cx="12" cy="12" r="1.5" fill="currentColor" />
-          <circle cx="12" cy="19" r="1.5" fill="currentColor" />
-        </svg>
-        <span>More</span>
-      </button>
-    </nav>
+        <div id="modalApiClient" class="modal-pane hidden stack">
+          <form id="createApiClientForm" class="stack">
+            <label>Integration App Name <input name="appName" required placeholder="Building VMS / BMS Bridge" /></label>
+            <button type="submit" class="btn primary">Generate API Key + Secret</button>
+            <pre id="apiClientOut" class="code-box hidden"></pre>
+          </form>
+        </div>
+      </div>
+    </div>
   </div>
 
   <div id="toastBanner" class="toast hidden" role="status" aria-live="polite"></div>
 
-  <script type="module" src="/app.js?v=20261214c"></script>
+  <script type="module" src="/app.js?v=20261214e"></script>
 </body>
 </html>

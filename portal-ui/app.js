@@ -154,16 +154,88 @@ function toggleDrawer() {
   }
 }
 
-function switchTab(tabId) {
-  if (!tabId) return;
-  const targetPanel = $(`tab-${tabId}`);
+const MODAL_META = {
+  modalBindNvr: { title: "Bind Online NVR via UID & Verification Code" },
+  modalMintClaim: { title: "Mint Onboarding Claim Code" },
+  modalRegisterDevice: { title: "Register Device to Unified Ecosystem", wide: true },
+  modalCreateSite: { title: "Create Site / Branch Location" },
+  modalCreateDoor: { title: "Provision Access Door / VDP Relay" },
+  modalCreatePerson: { title: "Enroll Authorized Door Credential" },
+  modalLinkageRule: { title: "Create Cross-Device Event Linkage Rule", wide: true },
+  modalOnlineGrant: { title: "Grant / Renew Online License", wide: true },
+  modalOfflineKey: { title: "Generate Signed Offline Key (VGL1.)", wide: true },
+  modalProvisionHw: { title: "Provision Factory Hardware NVR Box", wide: true },
+  modalUploadOta: { title: "Upload NVR OTA Bundle (.tar.gz)" },
+  modalPublishOta: { title: "Link External GitHub / Signed OTA Release" },
+  modalBillingPlan: { title: "Add / Edit Customer Plan", wide: true },
+  modalChannelSlab: { title: "Add / Edit Channel Pricing Slab" },
+  invoiceModal: { title: "License Invoice & Activation Certificate", wide: true },
+  modalCreateUser: { title: "Provision Portal Operator / User" },
+  modalShareDevice: { title: "Share Device / NVR Access" },
+  modalCreateOrg: { title: "Create Customer or Partner Organization" },
+  modalPartnerGrant: { title: "Approve Temporary Partner Support Access" },
+  modalApiClient: { title: "External Integration OpenAPI Client (HMAC-SHA256)" },
+};
+
+function openModal(paneId, titleOverride = "") {
+  const overlay = $("modalOverlay");
+  const pane = $(paneId);
+  if (!overlay || !pane) return;
+  overlay.querySelectorAll(".modal-pane").forEach((el) => el.classList.add("hidden"));
+  pane.classList.remove("hidden");
+  const meta = MODAL_META[paneId] || {};
+  $("modalDialogTitle").textContent = titleOverride || meta.title || "Action";
+  $("modalDialog")?.classList.toggle("modal-lg", Boolean(meta.wide));
+  overlay.classList.remove("hidden");
+  document.body.classList.add("modal-locked");
+}
+
+function closeModal() {
+  const overlay = $("modalOverlay");
+  if (!overlay) return;
+  overlay.classList.add("hidden");
+  overlay.querySelectorAll(".modal-pane").forEach((el) => el.classList.add("hidden"));
+  document.body.classList.remove("modal-locked");
+}
+
+function closeInspector() {
+  state.inspectedDeviceUid = "";
+  $("deviceInspectorCard")?.classList.add("hidden");
+  document.body.classList.remove("modal-locked");
+}
+
+function switchSubTab(group, subtab) {
+  if (!group || !subtab) return;
+  document.querySelectorAll(`.subtab-btn[data-subtab-group="${group}"]`).forEach((b) => {
+    b.classList.toggle("active", b.dataset.subtab === subtab);
+  });
+  document.querySelectorAll(`.subtab-pane[data-subtab-group="${group}"]`).forEach((p) => {
+    p.classList.toggle("hidden", p.dataset.subtabPane !== subtab);
+  });
+}
+
+function switchTab(tabId, subtabId = null) {
+  const aliasMap = {
+    nvrs: ["devices", "nvrs"],
+    fleet: ["devices", "all"],
+    users: ["admin", "users"],
+    orgs: ["admin", "orgs"],
+    security: ["admin", "security"],
+  };
+  let resolvedTab = tabId;
+  let resolvedSub = subtabId;
+  if (aliasMap[tabId]) {
+    [resolvedTab, resolvedSub] = aliasMap[tabId];
+  }
+  if (!resolvedTab) return;
+  const targetPanel = $(`tab-${resolvedTab}`);
   if (!targetPanel) return;
 
-  state.activeTab = tabId;
+  state.activeTab = resolvedTab;
   let activeLabel = "";
 
   document.querySelectorAll(".nav-btn").forEach((b) => {
-    const isMatch = b.dataset.tab === tabId;
+    const isMatch = b.dataset.tab === resolvedTab;
     b.classList.toggle("active", isMatch);
     if (isMatch) {
       activeLabel = b.querySelector("span")?.textContent?.trim() || b.textContent.trim();
@@ -174,10 +246,12 @@ function switchTab(tabId) {
   targetPanel.classList.remove("hidden");
   if (activeLabel) $("tabTitle").textContent = activeLabel;
 
+  if (resolvedSub) switchSubTab(resolvedTab, resolvedSub);
+
   const bottomBtns = document.querySelectorAll("#mobileBottomNav .bottom-nav-btn");
   let matchedBottom = false;
   bottomBtns.forEach((b) => {
-    const isMatch = b.dataset.tab === tabId;
+    const isMatch = b.dataset.tab === resolvedTab;
     b.classList.toggle("active", isMatch);
     if (isMatch) matchedBottom = true;
   });
@@ -406,6 +480,7 @@ async function openDeviceInspector(dev) {
   state.inspectedDeviceUid = dev.device_uid;
   const card = $("deviceInspectorCard");
   card.classList.remove("hidden");
+  document.body.classList.add("modal-locked");
 
   let details = null;
   try {
@@ -622,7 +697,7 @@ function buildUserNvrsNode(user) {
       const filterEl = $("nvrStatusFilter");
       if (searchEl) searchEl.value = nvr.device_uid;
       if (filterEl) filterEl.value = "all";
-      switchTab("nvrs");
+      switchTab("devices", "nvrs");
       renderNvrsSection();
     });
 
@@ -680,9 +755,8 @@ function renderNvrsSection() {
           const uidInput = form.querySelector('input[name="device_uid"]');
           const codeInput = form.querySelector('input[name="verify_code"]');
           if (uidInput) uidInput.value = d.device_uid;
-          form.scrollIntoView({ behavior: "smooth", block: "center" });
+          openModal("modalBindNvr", `Bind NVR · ${d.device_uid}`);
           codeInput?.focus();
-          showToast(`Entered ${d.device_uid} — provide verification code to bind.`, "info");
         });
         return b;
       }
@@ -732,25 +806,6 @@ function renderUsersSection() {
     null,
     "No users match the current filter."
   );
-
-  const shareNvrSel = $("shareNvrSelect");
-  if (shareNvrSel) {
-    shareNvrSel.textContent = "";
-    const boundNvrs = state.devices.filter((d) => d.device_category === "nvr" && d.claim_status !== "unclaimed");
-    if (!boundNvrs.length) {
-      const opt = document.createElement("option");
-      opt.value = "";
-      opt.textContent = "No bound NVR available yet";
-      shareNvrSel.appendChild(opt);
-    } else {
-      for (const n of boundNvrs) {
-        const opt = document.createElement("option");
-        opt.value = n.id;
-        opt.textContent = `${n.device_uid}${n.site_name ? ` — ${n.site_name}` : ""}`;
-        shareNvrSel.appendChild(opt);
-      }
-    }
-  }
 
   const dl = $("shareUserList");
   if (dl) {
@@ -851,6 +906,8 @@ async function refreshAll() {
     const activeVdpCalls = (vdp.calls || []).filter((c) => c.status === "ring").length;
     const activeLicCount = state.licenses.filter((l) => l.status === "active").length;
 
+    if ($("navCountDevices")) $("navCountDevices").textContent = String(state.devices.length);
+    if ($("fleetTabCount")) $("fleetTabCount").textContent = String(state.devices.length);
     if ($("navCountNvrs")) $("navCountNvrs").textContent = String(nvrs.length);
     if ($("navCountUsers")) $("navCountUsers").textContent = String(state.users.length);
     if ($("navCountOther")) $("navCountOther").textContent = String(otherDevices.length);
@@ -873,12 +930,12 @@ async function refreshAll() {
     }
 
     const kpis = [
-      { label: "NVRs & iVMS", val: nvrs.length, sub: `${onlineNvrsCount} online · ${unclaimedNvrsCount} unclaimed`, tab: "nvrs" },
-      { label: "Portal Users", val: state.users.length, sub: `${usersWithNvrCount} connected to NVR`, tab: "users" },
-      { label: "Unified Fleet", val: state.devices.length, sub: `${otherDevices.length} Cameras / ACS / VDP`, tab: "fleet" },
-      { label: "Access Doors", val: (doors.doors || []).length, sub: `${activeVdpCalls} active VDP calls`, tab: "acs" },
-      { label: "Active Licenses", val: activeLicCount, sub: `${state.offlineKeys.length} offline keys`, tab: "licensing" },
-      { label: "Audit Entries", val: (logs.logs || []).length, sub: `${(evs.events || []).length} security events`, tab: "security" },
+      { label: "NVRs & iVMS", val: nvrs.length, sub: `${onlineNvrsCount} online · ${unclaimedNvrsCount} unclaimed`, tab: "devices", subtab: "nvrs" },
+      { label: "Portal Users", val: state.users.length, sub: `${usersWithNvrCount} connected to NVR`, tab: "admin", subtab: "users" },
+      { label: "Unified Fleet", val: state.devices.length, sub: `${otherDevices.length} Cameras / ACS / VDP`, tab: "devices", subtab: "all" },
+      { label: "Access Doors", val: (doors.doors || []).length, sub: `${activeVdpCalls} active VDP calls`, tab: "acs", subtab: "doors" },
+      { label: "Active Licenses", val: activeLicCount, sub: `${state.offlineKeys.length} offline keys`, tab: "licensing", subtab: "online" },
+      { label: "Audit Entries", val: (logs.logs || []).length, sub: `${(evs.events || []).length} security events`, tab: "admin", subtab: "security" },
     ];
     const kpiWrap = $("overviewKpis");
     kpiWrap.textContent = "";
@@ -886,7 +943,7 @@ async function refreshAll() {
       const box = document.createElement("button");
       box.type = "button";
       box.className = "kpi-box clickable";
-      box.addEventListener("click", () => switchTab(kpi.tab));
+      box.addEventListener("click", () => switchTab(kpi.tab, kpi.subtab));
       const t = document.createElement("div");
       t.className = "muted small";
       t.textContent = kpi.label;
@@ -898,43 +955,6 @@ async function refreshAll() {
       s.textContent = kpi.sub;
       box.append(t, v, s);
       kpiWrap.appendChild(box);
-    }
-
-    if ($("overviewNvrsTable")) {
-      renderTable(
-        $("overviewNvrsTable"),
-        ["NVR UID", "Site / Name", "Owner / User", "Connection", "Claim"],
-        nvrs.slice(0, 8).map((d) => ({
-          raw: d,
-          cells: [
-            d.device_uid,
-            d.site_name || d.device_uid,
-            buildNvrUsersNode(d),
-            formatConnectionStatus(d),
-            d.claim_status === "unclaimed" ? "Unclaimed" : "Bound",
-          ],
-        })),
-        null,
-        "No NVRs registered in this scope yet."
-      );
-    }
-
-    if ($("overviewUsersTable")) {
-      renderTable(
-        $("overviewUsersTable"),
-        ["User", "Role", "Organization", "Connected NVR(s)"],
-        state.users.slice(0, 8).map((u) => ({
-          raw: u,
-          cells: [
-            buildTextStack(u.full_name || u.email, u.email),
-            formatRoleLabel(u.role),
-            u.org_name || "-",
-            buildUserNvrsNode(u),
-          ],
-        })),
-        null,
-        "No portal users in this scope yet."
-      );
     }
 
     if ($("overviewDeviceSummaryTable")) {
@@ -958,11 +978,41 @@ async function refreshAll() {
           b.className = "btn secondary sm";
           b.textContent = "Manage";
           b.addEventListener("click", () => {
-            switchTab("fleet");
+            switchTab("devices", "all");
             openDeviceInspector(d);
           });
           return b;
         }
+      );
+    }
+
+    if ($("sitesTable")) {
+      const countBySite = new Map();
+      for (const d of state.devices) {
+        if (!d.site_id) continue;
+        countBySite.set(d.site_id, (countBySite.get(d.site_id) || 0) + 1);
+      }
+      renderTable(
+        $("sitesTable"),
+        ["Site / Branch", "Address", "Timezone", "Assigned Devices", "Created"],
+        state.sites.map((s) => ({
+          raw: s,
+          cells: [s.name, s.address || "-", s.timezone || "Asia/Kolkata", `${countBySite.get(s.id) || 0} device(s)`, String(s.created_at || "").slice(0, 10)],
+        })),
+        (s) => {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = "btn secondary sm";
+          b.textContent = "Filter Fleet";
+          b.addEventListener("click", () => {
+            state.siteFilter = s.id;
+            if ($("fleetSiteFilter")) $("fleetSiteFilter").value = s.id;
+            switchTab("devices", "all");
+            renderUnifiedFleetTable();
+          });
+          return b;
+        },
+        "No sites or branches created yet."
       );
     }
 
@@ -1415,6 +1465,13 @@ async function enterPortal(meData) {
   }
   const isPlatformAdmin = ["super_admin", "partner_admin"].includes(state.user.role);
   $("adminBillingConfigGrid")?.classList.toggle("hidden", !isPlatformAdmin);
+  $("openNewPlanBtn")?.classList.toggle("hidden", !isPlatformAdmin);
+  $("openNewSlabBtn")?.classList.toggle("hidden", !isPlatformAdmin);
+  document.querySelectorAll('.subtab-btn[data-subtab-group="billing"]').forEach((btn) => {
+    if (["plans", "gateways", "smtp"].includes(btn.dataset.subtab)) {
+      btn.classList.toggle("hidden", !isPlatformAdmin);
+    }
+  });
   const sel = $("orgScopeSelect");
   sel.textContent = "";
   const showAllOption = state.user.role === "super_admin" || state.orgs.length > 1;
@@ -1446,11 +1503,12 @@ async function enterPortal(meData) {
     userOrgSel.value = state.user.org_id || state.orgs[0]?.id || "";
   }
 
-  $("createUserForm")?.classList.toggle(
-    "hidden",
-    !["super_admin", "partner_admin", "org_owner"].includes(state.user.role)
-  );
-  $("shareNvrForm")?.classList.toggle("hidden", state.user.role === "viewer");
+  document.querySelectorAll('[data-open-modal="modalCreateUser"]').forEach((b) => {
+    b.classList.toggle("hidden", !["super_admin", "partner_admin", "org_owner"].includes(state.user.role));
+  });
+  document.querySelectorAll('[data-open-modal="modalShareDevice"]').forEach((b) => {
+    b.classList.toggle("hidden", state.user.role === "viewer");
+  });
   $("companyProfileForm")?.classList.toggle("hidden", state.user.role !== "super_admin");
   populateCompanyProfileForm(state.publicProfile);
 
@@ -1692,9 +1750,37 @@ $("forgotResetForm")?.addEventListener("submit", async (e) => {
 $("mobileMenuBtn")?.addEventListener("click", toggleDrawer);
 $("sidebarCloseBtn")?.addEventListener("click", closeDrawer);
 $("sidebarBackdrop")?.addEventListener("click", closeDrawer);
+$("modalCloseBtn")?.addEventListener("click", closeModal);
+$("modalOverlay")?.addEventListener("click", (e) => {
+  if (e.target === $("modalOverlay")) closeModal();
+});
+$("deviceInspectorCard")?.addEventListener("click", (e) => {
+  if (e.target === $("deviceInspectorCard")) closeInspector();
+});
+
+document.addEventListener("click", (e) => {
+  const modalBtn = e.target.closest("[data-open-modal]");
+  if (modalBtn) {
+    openModal(modalBtn.dataset.openModal);
+    return;
+  }
+  const subBtn = e.target.closest(".subtab-btn[data-subtab-group]");
+  if (subBtn) {
+    switchSubTab(subBtn.dataset.subtabGroup, subBtn.dataset.subtab);
+    return;
+  }
+  const gotoBtn = e.target.closest("[data-goto-tab]");
+  if (gotoBtn) {
+    switchTab(gotoBtn.dataset.gotoTab, gotoBtn.dataset.gotoSubtab || null);
+  }
+});
 
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") closeDrawer();
+  if (e.key === "Escape") {
+    closeDrawer();
+    closeModal();
+    closeInspector();
+  }
 });
 
 const desktopMq = window.matchMedia("(min-width: 961px)");
@@ -1734,11 +1820,19 @@ $("fleetSiteFilter")?.addEventListener("change", (e) => {
 
 $("createSiteForm")?.addEventListener("submit", async (e) => {
   e.preventDefault();
-  const fd = new FormData(e.target);
-  const res = await api("/api/v1/sites", { method: "POST", body: Object.fromEntries(fd) });
-  $("siteMsg").textContent = `Site '${res.site?.name}' added.`;
-  e.target.reset();
-  await refreshAll();
+  try {
+    const fd = new FormData(e.target);
+    const res = await api("/api/v1/sites", { method: "POST", body: Object.fromEntries(fd) });
+    const msg = `Site '${res.site?.name}' added.`;
+    if ($("siteMsg")) $("siteMsg").textContent = msg;
+    e.target.reset();
+    showToast(msg, "ok");
+    closeModal();
+    await refreshAll();
+  } catch (err) {
+    if ($("siteMsg")) $("siteMsg").textContent = err.message;
+    showToast(err.message, "error");
+  }
 });
 
 $("inspectorAssignSiteBtn")?.addEventListener("click", async () => {
@@ -1748,13 +1842,11 @@ $("inspectorAssignSiteBtn")?.addEventListener("click", async () => {
     method: "POST",
     body: { deviceUid: state.inspectedDeviceUid, siteId },
   });
+  showToast("Site assigned", "ok");
   await refreshAll();
 });
 
-$("inspectorCloseBtn")?.addEventListener("click", () => {
-  state.inspectedDeviceUid = "";
-  $("deviceInspectorCard")?.classList.add("hidden");
-});
+$("inspectorCloseBtn")?.addEventListener("click", closeInspector);
 $("inspectorSyncBtn")?.addEventListener("click", () => state.inspectedDeviceUid && sendDeviceCmd(state.inspectedDeviceUid, "sync_license"));
 $("inspectorBackupBtn")?.addEventListener("click", () => state.inspectedDeviceUid && sendDeviceCmd(state.inspectedDeviceUid, "backup_now"));
 $("inspectorPushOtaBtn")?.addEventListener("click", async () => {
@@ -1851,34 +1943,13 @@ $("createUserForm")?.addEventListener("submit", async (e) => {
       msgEl.textContent = msg;
     }
     showToast(msg, "ok");
+    closeModal();
     await refreshAll();
   } catch (err) {
     if (msgEl) {
       msgEl.className = "error-text";
       msgEl.textContent = err.message;
     }
-    showToast(err.message, "error");
-  }
-});
-
-$("shareNvrForm")?.addEventListener("submit", async (e) => {
-  e.preventDefault();
-  try {
-    const fd = new FormData(e.target);
-    const body = {
-      deviceId: fd.get("deviceId"),
-      recipientEmail: fd.get("recipientEmail"),
-      validHours: Number(fd.get("validHours") || 0),
-      canLive: true,
-      canPlayback: fd.get("canPlayback") === "on",
-      canPtz: fd.get("canPtz") === "on",
-    };
-    if (!body.deviceId) throw new Error("Select a bound NVR first.");
-    await api("/api/v1/shares", { method: "POST", body });
-    e.target.reset();
-    showToast(`Shared NVR access with ${body.recipientEmail}`, "ok");
-    await refreshAll();
-  } catch (err) {
     showToast(err.message, "error");
   }
 });
@@ -1891,9 +1962,10 @@ $("registerDeviceForm").addEventListener("submit", async (e) => {
     await api("/api/v1/devices", { method: "POST", body: payload });
     e.target.reset();
     showToast(
-      payload.category === "nvr" ? "NVR registered — view it in the NVRs tab" : "Hardware registered",
+      payload.category === "nvr" ? "NVR registered — view it in Devices & Sites" : "Hardware registered",
       "ok"
     );
+    closeModal();
     await refreshAll();
   } catch (err) {
     showToast(err.message, "error");
@@ -1910,6 +1982,7 @@ $("claimNvrForm")?.addEventListener("submit", async (e) => {
     statusEl.textContent = msg;
     showToast(msg, "ok");
     e.target.reset();
+    closeModal();
     await refreshAll();
   } catch (err) {
     statusEl.textContent = err.message;
@@ -1937,6 +2010,7 @@ $("createDoorForm").addEventListener("submit", async (e) => {
     await api("/api/v1/acs/doors", { method: "POST", body: Object.fromEntries(fd) });
     e.target.reset();
     showToast("Door created", "ok");
+    closeModal();
     await refreshAll();
   } catch (err) {
     showToast(err.message, "error");
@@ -1947,7 +2021,10 @@ $("flushSyncBtn").addEventListener("click", async () => {
   try {
     const r = await api("/api/v1/acs/sync-queue/flush", { method: "POST" });
     const msg = `Dispatched ${r.dispatchedCount} queued controller task(s).`;
-    $("acsStatusText").textContent = msg;
+    if ($("acsStatusText")) {
+      $("acsStatusText").textContent = msg;
+      $("acsStatusText").classList.remove("hidden");
+    }
     showToast(msg, "ok");
   } catch (err) {
     showToast(err.message, "error");
@@ -1958,7 +2035,10 @@ $("forgiveApbBtn").addEventListener("click", async () => {
   try {
     await api("/api/v1/acs/anti-passback/forgive", { method: "POST", body: {} });
     const msg = "Anti-passback zone states cleared.";
-    $("acsStatusText").textContent = msg;
+    if ($("acsStatusText")) {
+      $("acsStatusText").textContent = msg;
+      $("acsStatusText").classList.remove("hidden");
+    }
     showToast(msg, "ok");
   } catch (err) {
     showToast(err.message, "error");
@@ -1971,8 +2051,12 @@ $("createPersonForm").addEventListener("submit", async (e) => {
     const fd = new FormData(e.target);
     await api("/api/v1/acs/persons", { method: "POST", body: Object.fromEntries(fd) });
     e.target.reset();
-    if ($("acsStatusText")) $("acsStatusText").textContent = "Access credential provisioned and queued to controller.";
+    if ($("acsStatusText")) {
+      $("acsStatusText").textContent = "Access credential provisioned and queued to controller.";
+      $("acsStatusText").classList.remove("hidden");
+    }
     showToast("Person enrolled", "ok");
+    closeModal();
     await refreshAll();
   } catch (err) {
     showToast(err.message, "error");
@@ -2002,6 +2086,8 @@ $("shareDeviceForm")?.addEventListener("submit", async (e) => {
     msgEl.className = "ok-text";
     msgEl.textContent = `Device shared with ${raw.recipientEmail}.`;
     e.target.reset();
+    showToast(`Device shared with ${raw.recipientEmail}`, "ok");
+    closeModal();
     await refreshAll();
   } catch (err) {
     msgEl.className = "error-text";
@@ -2084,7 +2170,7 @@ async function refreshBillingConsole() {
         editBtn.textContent = "Edit";
         editBtn.addEventListener("click", () => {
           const zeroDec = ["JPY", "KRW", "VND"].includes(String(s.currency || "INR").toUpperCase());
-          $("slabFormHeading").textContent = `Edit Slab: ${s.label}`;
+          $("slabFormHeading").textContent = `Editing Tier: ${s.label}`;
           $("slabEditId").value = s.id;
           $("slabLabelInput").value = s.label;
           $("slabMinInput").value = String(s.min_channels);
@@ -2093,6 +2179,7 @@ async function refreshBillingConsole() {
           $("slabFlatInput").value = String(zeroDec ? s.flat_slab_minor : s.flat_slab_minor / 100);
           $("slabSortInput").value = String(s.sort_order || 10);
           $("slabActiveInput").checked = Boolean(s.active);
+          openModal("modalChannelSlab", `Edit Channel Slab · ${s.label}`);
         });
         const delBtn = document.createElement("button");
         delBtn.type = "button";
@@ -2133,7 +2220,7 @@ async function refreshBillingConsole() {
         editBtn.className = "btn secondary sm";
         editBtn.textContent = "Edit";
         editBtn.addEventListener("click", () => {
-          $("planFormHeading").textContent = `Edit Plan: ${p.name}`;
+          $("planFormHeading").textContent = `Editing Plan: ${p.name}`;
           $("planEditId").value = p.id;
           $("planCodeInput").value = p.plan_code;
           $("planNameInput").value = p.name;
@@ -2151,6 +2238,7 @@ async function refreshBillingConsole() {
           $("planActiveInput").checked = Boolean(p.active);
           $("planDescInput").value = p.description || "";
           $("planFeaturesInput").value = (p.features || []).join("\n");
+          openModal("modalBillingPlan", `Edit Plan · ${p.name}`);
         });
         const delBtn = document.createElement("button");
         delBtn.type = "button";
@@ -2248,8 +2336,6 @@ async function refreshBillingConsole() {
         b.className = "btn secondary sm";
         b.textContent = "Invoice";
         b.addEventListener("click", () => {
-          const modal = $("invoiceModal");
-          $("invTitle").textContent = `Invoice · ${o.order_number}`;
           const lines = [
             `Order Number : ${o.order_number}`,
             `Status       : ${String(o.status || "").toUpperCase()}`,
@@ -2271,7 +2357,7 @@ async function refreshBillingConsole() {
             `Paid At      : ${o.paid_at || o.created_at}`,
           ];
           $("invBody").textContent = lines.join("\n");
-          modal.classList.remove("hidden");
+          openModal("invoiceModal", `Invoice · ${o.order_number}`);
         });
         return b;
       }
@@ -2279,7 +2365,7 @@ async function refreshBillingConsole() {
   }
 }
 
-$("invCloseBtn")?.addEventListener("click", () => $("invoiceModal")?.classList.add("hidden"));
+$("invCloseBtn")?.addEventListener("click", closeModal);
 $("invPrintBtn")?.addEventListener("click", () => window.print());
 
 $("grantDeviceSelect")?.addEventListener("change", (e) => {
@@ -2318,6 +2404,8 @@ $("onlineGrantForm")?.addEventListener("submit", async (e) => {
     });
     msgEl.className = "ok-text";
     msgEl.textContent = `License updated (${res.license?.status}, expires ${String(res.license?.expires_at || "").slice(0, 10)})`;
+    showToast("Online license updated", "ok");
+    closeModal();
     await refreshAll();
   } catch (err) {
     msgEl.className = "error-text";
@@ -2472,12 +2560,15 @@ $("billingConfigForm")?.addEventListener("submit", async (e) => {
   }
 });
 
-$("resetPlanFormBtn")?.addEventListener("click", () => {
-  $("planFormHeading").textContent = "Add / Edit Customer Plan";
+function openNewPlanModal() {
+  $("planFormHeading").textContent = "Add a new license plan shown on /activate & /register.";
   $("planEditId").value = "";
   $("billingPlanForm")?.reset();
   $("planActiveInput").checked = true;
-});
+  openModal("modalBillingPlan", "Add Customer License Plan");
+}
+$("resetPlanFormBtn")?.addEventListener("click", openNewPlanModal);
+$("openNewPlanBtn")?.addEventListener("click", openNewPlanModal);
 
 $("billingPlanForm")?.addEventListener("submit", async (e) => {
   e.preventDefault();
@@ -2509,7 +2600,8 @@ $("billingPlanForm")?.addEventListener("submit", async (e) => {
     msgEl.className = "ok-text";
     msgEl.textContent = "Plan saved and published to /activate.";
     $("planEditId").value = "";
-    $("planFormHeading").textContent = "Add / Edit Customer Plan";
+    showToast("Plan saved", "ok");
+    closeModal();
     await refreshBillingConsole();
   } catch (err) {
     msgEl.className = "error-text";
@@ -2517,12 +2609,15 @@ $("billingPlanForm")?.addEventListener("submit", async (e) => {
   }
 });
 
-$("resetSlabFormBtn")?.addEventListener("click", () => {
-  $("slabFormHeading").textContent = "Add / Edit Channel Pricing Slab";
+function openNewSlabModal() {
+  $("slabFormHeading").textContent = "Define camera channel range and pricing tier.";
   $("slabEditId").value = "";
   $("channelSlabForm")?.reset();
   $("slabActiveInput").checked = true;
-});
+  openModal("modalChannelSlab", "Add Channel Pricing Slab");
+}
+$("resetSlabFormBtn")?.addEventListener("click", openNewSlabModal);
+$("openNewSlabBtn")?.addEventListener("click", openNewSlabModal);
 
 $("channelSlabForm")?.addEventListener("submit", async (e) => {
   e.preventDefault();
@@ -2547,7 +2642,8 @@ $("channelSlabForm")?.addEventListener("submit", async (e) => {
     msgEl.className = "ok-text";
     msgEl.textContent = "Channel slab updated.";
     $("slabEditId").value = "";
-    $("slabFormHeading").textContent = "Add / Edit Channel Pricing Slab";
+    showToast("Channel slab saved", "ok");
+    closeModal();
     await refreshBillingConsole();
   } catch (err) {
     msgEl.className = "error-text";
@@ -2688,6 +2784,8 @@ $("createLinkageRuleForm")?.addEventListener("submit", async (e) => {
     msgEl.className = "ok-text";
     msgEl.textContent = `Linkage rule created: ${res.rule?.rule_name || raw.ruleName}`;
     e.target.reset();
+    showToast(`Linkage rule added`, "ok");
+    closeModal();
     await refreshAll();
   } catch (err) {
     msgEl.className = "error-text";
@@ -2837,6 +2935,8 @@ $("createOrgForm")?.addEventListener("submit", async (e) => {
     msgEl.className = "ok-text";
     msgEl.textContent = `Organization created: ${res.org?.name} (${res.org?.org_type})`;
     e.target.reset();
+    showToast(`Organization created: ${res.org?.name}`, "ok");
+    closeModal();
     await refreshAll();
   } catch (err) {
     msgEl.className = "error-text";
