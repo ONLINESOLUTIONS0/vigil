@@ -386,24 +386,72 @@
 
       <section id="tab-licensing" class="tab-panel hidden">
         <div class="grid-2">
-          <form id="offlineKeyForm" class="card stack">
-            <h3>Generate Air-Gap Offline License Key (VGL1.)</h3>
-            <label>Hardware ID Lock (min 16 hex chars) <input name="hardwareId" required placeholder="a1b2c3d4e5f67890" /></label>
-            <label>Plan
-              <select name="planCode">
-                <option value="1y">1 Year</option>
+          <form id="grantLicenseForm" class="card stack">
+            <h3>Manage Online Cloud License</h3>
+            <p id="grantLicenseHint" class="muted small">Assign or update cloud plan, camera channel limit, or suspend/reactivate any NVR. Connected NVRs sync immediately over WSS.</p>
+            <label>Registered Device / NVR
+              <select id="licDeviceSelect" name="deviceId" required></select>
+            </label>
+            <label>Cloud Plan
+              <select id="licPlanSelect" name="planCode">
+                <option value="trial">7-Day Trial</option>
+                <option value="1m">1 Month (30d)</option>
+                <option value="3m">3 Months (90d)</option>
+                <option value="6m">6 Months (180d)</option>
+                <option value="1y" selected>1 Year (365d)</option>
                 <option value="lifetime">Lifetime</option>
-                <option value="1m">1 Month</option>
+                <option value="custom">Custom Days</option>
               </select>
             </label>
-            <label>VMS Channels <input name="vmsChannels" type="number" value="32" /></label>
-            <button type="submit" class="btn primary">Issue Signed Key</button>
+            <label>Duration (Days)
+              <input id="licDurationDays" name="durationDays" type="number" min="1" max="3650" value="365" />
+            </label>
+            <label>Channel Limit (VMS Cameras)
+              <input id="licVmsChannels" name="vmsChannels" type="number" min="1" max="256" value="32" required />
+            </label>
+            <label>License Status
+              <select id="licStatusSelect" name="status">
+                <option value="active">Active</option>
+                <option value="suspended">Suspended (Block Live &amp; Playback)</option>
+                <option value="revoked">Revoked</option>
+              </select>
+            </label>
+            <button type="submit" id="grantLicenseBtn" class="btn primary">Apply Cloud License</button>
+            <p id="grantLicenseStatus" class="muted small"></p>
+          </form>
+
+          <form id="offlineKeyForm" class="card stack">
+            <h3>Generate Air-Gap Offline License Key (VGL1.)</h3>
+            <label>Quick-Fill Registered Device
+              <select id="offlineDevicePick">
+                <option value="">-- Optional: pick registered device --</option>
+              </select>
+            </label>
+            <input type="hidden" id="offlineDeviceUid" name="deviceUid" />
+            <label>Hardware ID Lock (min 16 hex chars) <input id="offlineHardwareId" name="hardwareId" required placeholder="a1b2c3d4e5f67890" /></label>
+            <label>Plan
+              <select name="planCode">
+                <option value="1m">1 Month (30d)</option>
+                <option value="3m">3 Months (90d)</option>
+                <option value="6m">6 Months (180d)</option>
+                <option value="1y" selected>1 Year (365d)</option>
+                <option value="lifetime">Lifetime</option>
+              </select>
+            </label>
+            <label>VMS Channels <input name="vmsChannels" type="number" min="1" max="256" value="32" required /></label>
+            <button type="submit" id="offlineKeyBtn" class="btn primary">Issue Signed Key</button>
             <pre id="offlineKeyOut" class="code-box hidden"></pre>
           </form>
-          <div class="card">
-            <h3>Active Device Licenses</h3>
-            <div id="licensesTable" class="table-wrap"></div>
-          </div>
+        </div>
+
+        <div class="card">
+          <h3>Active Device Licenses</h3>
+          <div id="licensesTable" class="table-wrap"></div>
+        </div>
+
+        <div class="card">
+          <h3>Issued Air-Gap Offline Keys (VGL1.)</h3>
+          <div id="offlineKeysTable" class="table-wrap"></div>
         </div>
       </section>
 

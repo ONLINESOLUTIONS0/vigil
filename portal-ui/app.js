@@ -6,6 +6,8 @@ const state = {
   activeTab: "overview",
   devices: [],
   users: [],
+  licenses: [],
+  offlineKeys: [],
   nvrSearch: "",
   nvrFilter: "all",
   userSearch: "",
@@ -155,6 +157,234 @@ const ACCESS_LABELS = {
   shared: "Shared",
   local_bookmark: "Local",
 };
+
+const PLAN_LABELS = {
+  trial: "7-Day Trial",
+  "1m": "1 Month",
+  "3m": "3 Months",
+  "6m": "6 Months",
+  "1y": "1 Year",
+  lifetime: "Lifetime",
+  custom: "Custom",
+};
+
+const PLAN_DEFAULT_DAYS = {
+  trial: 7,
+  "1m": 30,
+  "3m": 90,
+  "6m": 180,
+  "1y": 365,
+};
+
+function formatPlanLabel(code) {
+  const key = String(code || "").trim().toLowerCase();
+  return PLAN_LABELS[key] || (key ? key.toUpperCase() : "-");
+}
+
+function formatExpiryDate(expiresAt, isLifetime = false) {
+  const raw = String(expiresAt || "").trim();
+  if (isLifetime || raw.startsWith("2099")) return "Lifetime";
+  return raw ? raw.slice(0, 10) : "-";
+}
+
+function computeRemainingDays(expiresAt, fallbackPlan = "1y") {
+  const ms = Date.parse(expiresAt || "");
+  if (!Number.isFinite(ms)) return PLAN_DEFAULT_DAYS[fallbackPlan] || 30;
+  return Math.max(1, Math.min(3650, Math.ceil((ms - Date.now()) / 86400_000)));
+}
+
+function syncDurationInputForPlan(planCode, overrideDays = null) {
+  const daysEl = $("licDurationDays");
+  if (!daysEl) return;
+  const plan = String(planCode || "").toLowerCase();
+  if (plan === "lifetime") {
+    daysEl.value = "";
+    daysEl.disabled = true;
+    daysEl.required = false;
+    return;
+  }
+  daysEl.disabled = false;
+  daysEl.required = true;
+  if (overrideDays !== null && overrideDays !== undefined) {
+    daysEl.value = String(overrideDays);
+  } else if (PLAN_DEFAULT_DAYS[plan]) {
+    daysEl.value = String(PLAN_DEFAULT_DAYS[plan]);
+  } else if (!daysEl.value) {
+    daysEl.value = "30";
+  }
+}
+
+function populateGrantFormForDevice(deviceId) {
+  const lic = state.licenses.find((l) => l.device_id === deviceId);
+  if (!lic) return;
+  const planSel = $("licPlanSelect");
+  const chEl = $("licVmsChannels");
+  const statusSel = $("licStatusSelect");
+  const plan = String(lic.plan_code || "1y").toLowerCase();
+  if (planSel) {
+    const hasOpt = Array.from(planSel.options).some((o) => o.value === plan);
+    planSel.value = hasOpt ? plan : "custom";
+  }
+  if (chEl) chEl.value = String(lic.vms_channels || lic.entitlements_json?.vms_channels || 32);
+  if (statusSel) statusSel.value = lic.status || "active";
+  if (lic.is_lifetime || plan === "lifetime") {
+    syncDurationInputForPlan("lifetime");
+  } else {
+    syncDurationInputForPlan(planSel?.value || plan, computeRemainingDays(lic.expires_at, plan));
+  }
+}
+
+function renderLicensingSection() {
+  const canManage = ["super_admin", "partner_admin"].includes(state.user?.role);
+  const hint = $("grantLicenseHint");
+  const grantBtn = $("grantLicenseBtn");
+  const offBtn = $("offlineKeyBtn");
+  if (grantBtn) grantBtn.disabled = !canManage || !state.devices.length;
+  if (offBtn) offBtn.disabled = !canManage;
+  if (hint) {
+    hint.textContent = canManage
+      ? "Assign or update cloud plan, camera channel limit, or suspend/reactivate any NVR. Connected NVRs sync immediately over WSS."
+      : "View-only access: Super Admin or Partner Admin role is required to modify licenses.";
+  }
+
+  const orderedDevs = [...state.devices].sort((a, b) => {
+    const aNvr = a.device_category === "nvr" ? 0 : 1;
+    const bNvr = b.device_category === "nvr" ? 0 : 1;
+    if (aNvr !== bNvr) return aNvr - bNvr;
+    return String(a.device_uid || "").localeCompare(String(b.device_uid || ""));
+  });
+
+  const devSel = $("licDeviceSelect");
+  if (devSel) {
+    const prevVal = devSel.value;
+    devSel.textContent = "";
+    if (!orderedDevs.length) {
+      const opt = document.createElement("option");
+      opt.value = "";
+      opt.textContent = "No registered devices in scope";
+      devSel.appendChild(opt);
+    } else {
+      for (const d of orderedDevs) {
+        const opt = document.createElement("option");
+        opt.value = d.id;
+        opt.textContent = `${d.device_uid}${d.site_name ? ` — ${d.site_name}` : ""} (${d.org_name || d.category_label || d.device_category})`;
+        devSel.appendChild(opt);
+      }
+      if (prevVal && orderedDevs.some((d) => d.id === prevVal)) {
+        devSel.value = prevVal;
+      } else {
+        populateGrantFormForDevice(devSel.value);
+      }
+    }
+  }
+
+  const offPick = $("offlineDevicePick");
+  if (offPick) {
+    const prevPick = offPick.value;
+    offPick.textContent = "";
+    const blank = document.createElement("option");
+    blank.value = "";
+    blank.textContent = "-- Optional: pick registered device --";
+    offPick.appendChild(blank);
+    for (const d of orderedDevs) {
+      if (!d.hardware_id) continue;
+      const opt = document.createElement("option");
+      opt.value = d.id;
+      opt.textContent = `${d.device_uid}${d.site_name ? ` — ${d.site_name}` : ""} (${String(d.hardware_id).slice(0, 12)}...)`;
+      offPick.appendChild(opt);
+    }
+    if (prevPick && orderedDevs.some((d) => d.id === prevPick)) offPick.value = prevPick;
+  }
+
+  renderTable(
+    $("licensesTable"),
+    ["Device / Site", "Organization", "Plan", "Channels", "Status", "Expires"],
+    state.licenses.map((l) => {
+      const statusText = String(l.effective_status || l.status || "active").toUpperCase();
+      return {
+        raw: l,
+        cells: [
+          buildTextStack(l.device_uid || l.device_id, l.site_name || l.hardware_id || ""),
+          l.org_name || "-",
+          formatPlanLabel(l.plan_code),
+          `${Number(l.vms_channels || l.entitlements_json?.vms_channels || 32)} CH`,
+          statusText,
+          formatExpiryDate(l.expires_at, l.is_lifetime),
+        ],
+      };
+    }),
+    canManage
+      ? (lic) => {
+          const wrap = document.createElement("div");
+          wrap.className = "action-group";
+
+          const editBtn = document.createElement("button");
+          editBtn.type = "button";
+          editBtn.className = "btn secondary sm";
+          editBtn.textContent = "Edit";
+          editBtn.addEventListener("click", () => {
+            if ($("licDeviceSelect")) $("licDeviceSelect").value = lic.device_id;
+            populateGrantFormForDevice(lic.device_id);
+            $("grantLicenseForm")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+          });
+
+          const isBlocked = ["suspended", "revoked"].includes(String(lic.status || "").toLowerCase());
+          const nextStatus = isBlocked ? "active" : "suspended";
+          const toggleBtn = document.createElement("button");
+          toggleBtn.type = "button";
+          toggleBtn.className = `btn ${isBlocked ? "primary" : "danger"} sm`;
+          toggleBtn.textContent = isBlocked ? "Activate" : "Suspend";
+          toggleBtn.addEventListener("click", async () => {
+            toggleBtn.disabled = true;
+            try {
+              const plan = String(lic.plan_code || "1y").toLowerCase();
+              const res = await api("/api/v1/licenses/grant", {
+                method: "POST",
+                body: {
+                  deviceId: lic.device_id,
+                  planCode: plan,
+                  durationDays: lic.is_lifetime || plan === "lifetime" ? undefined : computeRemainingDays(lic.expires_at, plan),
+                  vmsChannels: Number(lic.vms_channels || lic.entitlements_json?.vms_channels || 32),
+                  status: nextStatus,
+                },
+              });
+              showToast(
+                `${lic.device_uid || "Device"} license ${nextStatus}${res.pushed_to_nvr ? " (pushed live via WSS)" : ""}`,
+                nextStatus === "active" ? "ok" : "info"
+              );
+              await refreshAll();
+            } catch (err) {
+              showToast(err.message, "error");
+            } finally {
+              toggleBtn.disabled = false;
+            }
+          });
+
+          wrap.append(editBtn, toggleBtn);
+          return wrap;
+        }
+      : null,
+    "No cloud licenses issued in this scope yet."
+  );
+
+  renderTable(
+    $("offlineKeysTable"),
+    ["Key Preview", "Device / HW ID", "Plan", "Channels", "Status", "Expires"],
+    state.offlineKeys.map((k) => ({
+      raw: k,
+      cells: [
+        k.key_preview || "-",
+        buildTextStack(k.device_uid || "Hardware-Locked", k.hardware_id || ""),
+        formatPlanLabel(k.plan_code),
+        `${Number(k.vms_channels || k.entitlements_json?.vms_channels || 32)} CH`,
+        String(k.status || "active").toUpperCase(),
+        formatExpiryDate(k.expires_at, String(k.plan_code || "").toLowerCase() === "lifetime"),
+      ],
+    })),
+    null,
+    "No offline license keys issued yet."
+  );
+}
 
 function formatRoleLabel(role) {
   return ROLE_LABELS[role] || String(role || "-");
@@ -499,19 +729,22 @@ async function refreshAll() {
     refreshBtn.textContent = "Refreshing...";
   }
   try {
-    const [devs, usrs, doors, att, vdp, lics, logs, evs] = await Promise.all([
+    const [devs, usrs, doors, att, vdp, lics, offKeys, logs, evs] = await Promise.all([
       api("/api/v1/devices"),
       api("/api/v1/users"),
       api("/api/v1/acs/doors"),
       api("/api/v1/attendance/daily"),
       api("/api/v1/vdp/calls"),
       api("/api/v1/licenses"),
+      api("/api/v1/licenses/offline-keys"),
       api("/api/v1/audit-logs"),
       api("/api/v1/events"),
     ]);
 
     state.devices = devs.devices || [];
     state.users = usrs.users || [];
+    state.licenses = lics.licenses || [];
+    state.offlineKeys = offKeys.keys || [];
 
     const nvrs = state.devices.filter((d) => d.device_category === "nvr");
     const otherDevices = state.devices.filter((d) => d.device_category !== "nvr");
@@ -630,10 +863,7 @@ async function refreshAll() {
       cells: [c.id, c.caller_ext, c.callee_ext, c.status, c.started_at],
     })));
 
-    renderTable($("licensesTable"), ["Device ID", "Plan", "Status", "Expires"], lics.licenses.map((l) => ({
-      raw: l,
-      cells: [l.device_id, l.plan_code, l.status, l.expires_at],
-    })));
+    renderLicensingSection();
 
     renderTable($("recentEventsTable"), ["Time", "Category", "Outcome", "Mode"], evs.events.map((e) => ({
       raw: e,
@@ -967,6 +1197,48 @@ $("createShiftForm").addEventListener("submit", async (e) => {
   }
 });
 
+$("licPlanSelect")?.addEventListener("change", (e) => {
+  syncDurationInputForPlan(e.target.value);
+});
+
+$("licDeviceSelect")?.addEventListener("change", (e) => {
+  populateGrantFormForDevice(e.target.value);
+});
+
+$("offlineDevicePick")?.addEventListener("change", (e) => {
+  const dev = state.devices.find((d) => d.id === e.target.value);
+  if ($("offlineHardwareId")) $("offlineHardwareId").value = dev?.hardware_id || "";
+  if ($("offlineDeviceUid")) $("offlineDeviceUid").value = dev?.device_uid || "";
+});
+
+$("grantLicenseForm")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    const fd = new FormData(e.target);
+    const raw = Object.fromEntries(fd);
+    if (!raw.deviceId) throw new Error("Select a registered device first.");
+    const res = await api("/api/v1/licenses/grant", {
+      method: "POST",
+      body: {
+        deviceId: raw.deviceId,
+        planCode: raw.planCode,
+        durationDays: raw.durationDays ? Number(raw.durationDays) : undefined,
+        vmsChannels: Number(raw.vmsChannels || 32),
+        status: raw.status || "active",
+      },
+    });
+    const statusMsg = res.pushed_to_nvr
+      ? `Applied ${formatPlanLabel(res.license?.plan_code)} (${res.license?.status}) and pushed live via WSS.`
+      : `Applied ${formatPlanLabel(res.license?.plan_code)} (${res.license?.status}). NVR will sync on next heartbeat.`;
+    if ($("grantLicenseStatus")) $("grantLicenseStatus").textContent = statusMsg;
+    showToast(statusMsg, "ok");
+    await refreshAll();
+  } catch (err) {
+    if ($("grantLicenseStatus")) $("grantLicenseStatus").textContent = err.message;
+    showToast(err.message, "error");
+  }
+});
+
 $("offlineKeyForm").addEventListener("submit", async (e) => {
   e.preventDefault();
   try {
@@ -974,11 +1246,17 @@ $("offlineKeyForm").addEventListener("submit", async (e) => {
     const raw = Object.fromEntries(fd);
     const r = await api("/api/v1/licenses/offline-keys", {
       method: "POST",
-      body: { hardwareId: raw.hardwareId, planCode: raw.planCode, entitlements: { vms_channels: Number(raw.vmsChannels || 32) } },
+      body: {
+        deviceUid: raw.deviceUid || "",
+        hardwareId: raw.hardwareId,
+        planCode: raw.planCode,
+        entitlements: { vms_channels: Number(raw.vmsChannels || 32) },
+      },
     });
     $("offlineKeyOut").textContent = r.offlineKey;
     $("offlineKeyOut").classList.remove("hidden");
     showToast("Offline license key generated", "ok");
+    await refreshAll();
   } catch (err) {
     showToast(err.message, "error");
   }

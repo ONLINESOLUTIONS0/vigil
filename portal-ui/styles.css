@@ -65,7 +65,10 @@ input:focus, select:focus, textarea:focus, button:focus-visible, a:focus-visible
 .btn:disabled { opacity: 0.6; cursor: wait; }
 .btn.primary { background: var(--accent); color: #051320; }
 .btn.secondary { background: #1c283d; border-color: var(--border); color: var(--text); }
+.btn.danger { background: rgba(239, 68, 68, 0.18); border-color: rgba(239, 68, 68, 0.48); color: #fecaca; }
+.btn.warn { background: rgba(245, 158, 11, 0.18); border-color: rgba(245, 158, 11, 0.45); color: #fde68a; }
 .btn.sm { padding: 6px 10px; font-size: 12px; }
+.action-group { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 
 .icon-btn {
   width: 42px;
@@ -436,6 +439,7 @@ th { color: var(--muted); font-weight: 600; white-space: nowrap; }
   }
   .table-wrap td.cell-action::before { display: none; }
   .table-wrap td.cell-action .btn { width: 100%; }
+  .table-wrap td.cell-action .action-group { width: 100%; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   .table-wrap td.empty-action { display: none; }
 
   .mobile-bottom-nav {

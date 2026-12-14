@@ -300,6 +300,7 @@ test("Full E2E: HTTP/HTTPS + Auth + Legacy NVR + ISUP 5.0 TLS + STUN/WS P2P + VD
 
     // Connect simulated NVR WebSocket uplink & respond to relayed HTTP requests
     let claimPushReceived = null;
+    let licensePushReceived = null;
     const uplinkSock = await new Promise((resolve, reject) => {
       const wsKey = crypto.randomBytes(16).toString("base64");
       const s = net.connect(ports.httpPort, "127.0.0.1", () => {
@@ -345,6 +346,7 @@ test("Full E2E: HTTP/HTTPS + Auth + Legacy NVR + ISUP 5.0 TLS + STUN/WS P2P + VD
           const msg = JSON.parse(buf.subarray(off, off + len).toString("utf8"));
           buf = buf.subarray(off + len);
           if (msg.type === "device_claimed") claimPushReceived = msg;
+          if (msg.type === "command" && msg.command_type === "license_refresh") licensePushReceived = msg;
           if (msg.type === "http_req") {
             if (msg.path === "/mtx/hls/cam1-sub/redirect-test") {
               sendMaskedText({
@@ -515,6 +517,60 @@ test("Full E2E: HTTP/HTTPS + Auth + Legacy NVR + ISUP 5.0 TLS + STUN/WS P2P + VD
       const cpRes = await reqRaw(`${httpsBase}/api/public/company-profile`);
       assert.equal(cpRes.status, 200);
       assert.ok(cpRes.json.profile.company_name);
+
+      // Verify Online Cloud Licensing API (plan/channel/status updates + instant WSS push + enriched tables)
+      const grantTrial = await reqRaw(`${httpsBase}/api/v1/licenses/grant`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${bearer}` },
+        body: { deviceId: autoDevClaimed.id, planCode: "trial", vmsChannels: 16, status: "active" },
+      });
+      assert.equal(grantTrial.status, 200);
+      assert.equal(grantTrial.json.pushed_to_nvr, true);
+      assert.equal(grantTrial.json.license.plan_code, "trial");
+      assert.equal(grantTrial.json.license.entitlements_json.vms_channels, 16);
+      await new Promise((r) => setTimeout(r, 40));
+      assert.ok(licensePushReceived && licensePushReceived.channel_limit === 16);
+
+      const grantSusp = await reqRaw(`${httpsBase}/api/v1/licenses/grant`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${bearer}` },
+        body: { deviceId: autoDevClaimed.id, planCode: "1m", vmsChannels: 16, status: "suspended" },
+      });
+      assert.equal(grantSusp.status, 200);
+      assert.equal(grantSusp.json.license.status, "suspended");
+
+      const licList = await reqRaw(`${httpsBase}/api/v1/licenses`, {
+        headers: { Authorization: `Bearer ${bearer}` },
+      });
+      assert.equal(licList.status, 200);
+      const autoLic = licList.json.licenses.find((l) => l.device_uid === "VGL-AUTO-01");
+      assert.ok(autoLic);
+      assert.ok(autoLic.org_name);
+      assert.equal(autoLic.vms_channels, 16);
+      assert.equal(autoLic.effective_status, "suspended");
+
+      const grantRestore = await reqRaw(`${httpsBase}/api/v1/licenses/grant`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${bearer}` },
+        body: { deviceId: autoDevClaimed.id, planCode: "1y", vmsChannels: 32, status: "active" },
+      });
+      assert.equal(grantRestore.status, 200);
+
+      const off1m = await reqRaw(`${httpsBase}/api/v1/licenses/offline-keys`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${bearer}` },
+        body: { deviceUid: "VGL-AUTO-01", hardwareId: hwId, planCode: "1m", entitlements: { vms_channels: 24 } },
+      });
+      assert.equal(off1m.status, 201);
+      const off1mExpMs = Date.parse(off1m.json.key.expires_at.replace(" ", "T") + "Z");
+      const diffDays1m = (off1mExpMs - Date.now()) / 86400_000;
+      assert.ok(diffDays1m > 28 && diffDays1m < 32, `Expected ~30d expiry for 1m offline key, got ${diffDays1m}`);
+
+      const offList = await reqRaw(`${httpsBase}/api/v1/licenses/offline-keys`, {
+        headers: { Authorization: `Bearer ${bearer}` },
+      });
+      assert.equal(offList.status, 200);
+      assert.ok(offList.json.keys.some((k) => k.device_uid === "VGL-AUTO-01" && k.vms_channels === 24));
     } finally {
       uplinkSock.destroy();
     }

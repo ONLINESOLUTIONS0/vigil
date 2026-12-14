@@ -453,8 +453,8 @@ export async function createVigilPortalApp({
         return sendJson(req, res, 200, {
           ok: true,
           channel: "app",
-          latest_version: rel?.version || "1.0.44",
-          build_number: rel ? 99 : 45,
+          latest_version: rel?.version || "1.0.45",
+          build_number: rel ? 99 : 46,
           force_update: false,
           download_url: rel?.download_url || "",
           release_notes: rel?.notes || "Vigil Portal & WeiLink NVR Integration",
@@ -745,15 +745,70 @@ export async function createVigilPortalApp({
 
       // Licensing & OTA
       if (req.method === "GET" && pathname === "/api/v1/licenses") {
-        const list = store.filterByScope(store.state.licenses, actor, actingOrgHdr);
+        const list = store.filterByScope(store.state.licenses, actor, actingOrgHdr).map((l) => {
+          const dev = store.state.devices.find((d) => d.id === l.device_id);
+          const org = store.state.organizations.find((o) => o.id === (dev?.org_id || l.org_id));
+          const isLifetime = l.plan_code === "lifetime" || Boolean(l.expires_at && String(l.expires_at).startsWith("2099"));
+          const expMs = Date.parse(l.expires_at || "");
+          const effectiveStatus = (l.status === "active" && !isLifetime && Number.isFinite(expMs) && expMs < Date.now())
+            ? "expired"
+            : l.status;
+          return {
+            ...l,
+            device_uid: dev?.device_uid || l.device_id,
+            site_name: dev?.site_name || "",
+            device_category: dev?.device_category || "nvr",
+            hardware_id: dev?.hardware_id || l.hardware_id_lock || "",
+            online: Boolean(dev?.online || (dev && p2p.isNvrUplinkConnected(dev.device_uid))),
+            relay_connected: dev ? p2p.isNvrUplinkConnected(dev.device_uid) : false,
+            org_name: org?.name || "",
+            vms_channels: Number(l.entitlements_json?.vms_channels || 32),
+            is_lifetime: isLifetime,
+            effective_status: effectiveStatus,
+          };
+        });
         return sendJson(req, res, 200, { licenses: list });
       }
       if (req.method === "POST" && pathname === "/api/v1/licenses/grant") {
-        const r = licensing.grantOrUpdateLicense(actor, body, ip);
+        const entIn = (body.entitlements && typeof body.entitlements === "object") ? { ...body.entitlements } : {};
+        const chRaw = body.vmsChannels ?? body.vms_channels ?? entIn.vms_channels;
+        if (chRaw !== undefined && chRaw !== null && chRaw !== "") entIn.vms_channels = Number(chRaw);
+        const r = licensing.grantOrUpdateLicense(
+          actor,
+          {
+            orgId: body.orgId || body.org_id,
+            deviceId: body.deviceId || body.device_id,
+            planCode: body.planCode || body.plan_code,
+            durationDays: body.durationDays ?? body.duration_days,
+            entitlements: entIn,
+            status: body.status,
+          },
+          ip
+        );
+        if (r.status === 200 && r.data?.license) {
+          const dev = store.state.devices.find((d) => d.id === r.data.license.device_id);
+          const pushed = dev
+            ? p2p.pushEventToNvr(dev.device_uid, {
+                type: "command",
+                command_type: "license_refresh",
+                plan_code: r.data.license.plan_code,
+                status: r.data.license.status,
+                channel_limit: Number(r.data.license.entitlements_json?.vms_channels || 32),
+              })
+            : false;
+          r.data.pushed_to_nvr = pushed;
+        }
         return sendJson(req, res, r.status, r.data || { error: r.error });
       }
       if (req.method === "GET" && pathname === "/api/v1/licenses/offline-keys") {
-        const list = store.filterByScope(store.state.offline_keys, actor, actingOrgHdr);
+        const list = store.filterByScope(store.state.offline_keys, actor, actingOrgHdr).map((k) => {
+          const org = store.state.organizations.find((o) => o.id === k.org_id);
+          return {
+            ...k,
+            org_name: org?.name || "",
+            vms_channels: Number(k.entitlements_json?.vms_channels || 32),
+          };
+        });
         return sendJson(req, res, 200, { keys: list });
       }
       if (req.method === "POST" && pathname === "/api/v1/licenses/offline-keys") {

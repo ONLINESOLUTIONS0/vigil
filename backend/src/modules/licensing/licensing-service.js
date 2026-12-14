@@ -3,6 +3,20 @@ import { appendAuditEntry } from "../../security/audit-chain.js";
 import { signEd25519Data, signRs256Jwt, verifyRs256Jwt } from "../../security/jwt-authority.js";
 
 const LIFETIME_EXP = "2099-12-31 23:59:59";
+const PLAN_DEFAULT_DAYS = {
+  trial: 7,
+  "1m": 30,
+  "3m": 90,
+  "6m": 180,
+  "1y": 365,
+};
+const ALLOWED_LICENSE_STATUSES = new Set(["active", "suspended", "revoked", "expired"]);
+const DEFAULT_ENTITLEMENTS = { vms_channels: 32, acs_doors: 4, vdp_stations: 2, attendance_terminals: 2, cloud_relay_gb: 25 };
+
+function normalizeVmsChannels(raw, fallback = 32) {
+  const parsed = Math.round(Number(raw));
+  return Number.isFinite(parsed) && parsed >= 1 ? Math.min(256, parsed) : fallback;
+}
 
 export function createLicensingService({ store, secrets }) {
   function issueOnlineLicenseJwt(device, orgName = "") {
@@ -38,6 +52,7 @@ export function createLicensingService({ store, secrets }) {
         entitlements,
         plan_type: lic.plan_code,
         is_lifetime: isLifetime,
+        ...(lic.trial_override ? { trial_override: true } : {}),
         license_status: lic.status,
         license_expires_at: expDateStr,
         offline_grace_hours: graceHours,
@@ -51,46 +66,75 @@ export function createLicensingService({ store, secrets }) {
     orgId,
     deviceId,
     planCode = "1y",
-    durationDays = 365,
-    entitlements = { vms_channels: 32, acs_doors: 4, vdp_stations: 2, attendance_terminals: 2 },
+    durationDays = null,
+    entitlements = {},
     status = "active",
   }, ip = "") {
     if (!["super_admin", "partner_admin"].includes(actor.role)) {
       return { status: 403, error: "Admin/Partner role required to issue licenses." };
     }
+    const cleanStatus = String(status || "active").trim().toLowerCase();
+    if (!ALLOWED_LICENSE_STATUSES.has(cleanStatus)) {
+      return { status: 400, error: "Invalid license status." };
+    }
     const dev = store.state.devices.find((d) => d.id === deviceId && store.assertRecordScope(d, actor));
     if (!dev) return { status: 404, error: "Device not found in authorized scope." };
 
-    const isLife = planCode === "lifetime";
+    const cleanPlan = String(planCode || "1y").trim().toLowerCase();
+    const parsedDays = Number(durationDays);
+    const resolvedDays = Number.isFinite(parsedDays) && parsedDays > 0
+      ? Math.min(3650, Math.round(parsedDays))
+      : (PLAN_DEFAULT_DAYS[cleanPlan] || 30);
+    const isLife = cleanPlan === "lifetime";
     const expiresAt = isLife
       ? "2099-12-31T23:59:59Z"
-      : new Date(Date.now() + Math.max(1, Number(durationDays || 30)) * 86400_000).toISOString();
+      : new Date(Date.now() + Math.max(1, resolvedDays) * 86400_000).toISOString();
 
     let lic = store.state.licenses.find((l) => l.device_id === dev.id && l.license_mode === "online_jwt");
+    const baseEnt = { ...DEFAULT_ENTITLEMENTS, ...(lic?.entitlements_json || {}) };
+    const nextEnt = { ...baseEnt, ...(entitlements || {}) };
+    nextEnt.vms_channels = normalizeVmsChannels(nextEnt.vms_channels, Number(baseEnt.vms_channels || 32));
+    const nowIso = new Date().toISOString();
+
     if (!lic) {
       lic = {
         id: crypto.randomUUID(),
         org_id: orgId || dev.org_id,
         device_id: dev.id,
         license_mode: "online_jwt",
-        plan_code: planCode,
-        entitlements_json: entitlements,
+        plan_code: cleanPlan,
+        entitlements_json: nextEnt,
         hardware_id_lock: dev.hardware_id || "",
-        status,
+        status: cleanStatus,
         expires_at: expiresAt,
+        ...(cleanPlan === "trial" ? { trial_override: true } : {}),
         issued_by: actor.id,
-        created_at: new Date().toISOString(),
+        created_at: nowIso,
+        updated_at: nowIso,
+        updated_by: actor.id,
       };
       store.state.licenses.push(lic);
     } else {
-      lic.plan_code = planCode;
-      lic.entitlements_json = entitlements;
-      lic.status = status;
+      lic.plan_code = cleanPlan;
+      lic.entitlements_json = nextEnt;
+      lic.status = cleanStatus;
       lic.expires_at = expiresAt;
+      lic.trial_override = cleanPlan === "trial";
       lic.hardware_id_lock = dev.hardware_id || lic.hardware_id_lock;
+      lic.updated_at = nowIso;
+      lic.updated_by = actor.id;
     }
     store.markDirty("licenses");
-    appendAuditEntry(store, { orgId: dev.org_id, actorUserId: actor.id, actorEmail: actor.email, actorIp: ip, action: "license_issue", targetRef: dev.device_uid, outcome: "success", details: { planCode, status, entitlements } });
+    appendAuditEntry(store, {
+      orgId: dev.org_id,
+      actorUserId: actor.id,
+      actorEmail: actor.email,
+      actorIp: ip,
+      action: "license_issue",
+      targetRef: dev.device_uid,
+      outcome: "success",
+      details: { planCode: cleanPlan, durationDays: isLife ? null : resolvedDays, status: cleanStatus, entitlements: nextEnt },
+    });
     const org = store.state.organizations.find((o) => o.id === dev.org_id);
     const jwt = issueOnlineLicenseJwt(dev, org?.name || "");
     return { status: 200, data: { ok: true, license: lic, license_jwt: jwt } };
@@ -101,8 +145,8 @@ export function createLicensingService({ store, secrets }) {
     deviceUid = "",
     hardwareId,
     planCode = "1y",
-    durationDays = 365,
-    entitlements = { vms_channels: 32, acs_doors: 4, vdp_stations: 2, attendance_terminals: 2 },
+    durationDays = null,
+    entitlements = {},
     prefix = "VGL1",
   }, ip = "") {
     if (!["super_admin", "partner_admin"].includes(actor.role)) {
@@ -113,10 +157,21 @@ export function createLicensingService({ store, secrets }) {
       return { status: 400, error: "Valid hardware_id (>=16 hex chars) is mandatory for offline key locking." };
     }
     const jti = crypto.randomUUID();
-    const isLife = planCode === "lifetime";
+    const cleanPlan = String(planCode || "1y").trim().toLowerCase();
+    const parsedDays = Number(durationDays);
+    const resolvedDays = Number.isFinite(parsedDays) && parsedDays > 0
+      ? Math.min(3650, Math.round(parsedDays))
+      : (PLAN_DEFAULT_DAYS[cleanPlan] || 365);
+    const isLife = cleanPlan === "lifetime";
     const expStr = isLife
       ? LIFETIME_EXP
-      : new Date(Date.now() + Math.max(1, Number(durationDays || 30)) * 86400_000).toISOString().replace("T", " ").slice(0, 19);
+      : new Date(Date.now() + Math.max(1, resolvedDays) * 86400_000).toISOString().replace("T", " ").slice(0, 19);
+
+    const nextEnt = {
+      ...DEFAULT_ENTITLEMENTS,
+      ...(entitlements || {}),
+      vms_channels: normalizeVmsChannels(entitlements?.vms_channels, 32),
+    };
 
     const token = signRs256Jwt(
       {
@@ -125,10 +180,10 @@ export function createLicensingService({ store, secrets }) {
         jti,
         hardware_id: cleanHw,
         device_uid: deviceUid,
-        plan_type: planCode,
+        plan_type: cleanPlan,
         is_lifetime: isLife,
-        channel_limit: Number(entitlements.vms_channels || 32),
-        entitlements,
+        channel_limit: Number(nextEnt.vms_channels || 32),
+        entitlements: nextEnt,
         license_expires_at: expStr,
       },
       secrets.license.privateKeyPem
@@ -140,8 +195,8 @@ export function createLicensingService({ store, secrets }) {
       org_id: orgId || actor.org_id,
       device_uid: deviceUid,
       hardware_id: cleanHw,
-      plan_code: planCode,
-      entitlements_json: entitlements,
+      plan_code: cleanPlan,
+      entitlements_json: nextEnt,
       expires_at: expStr,
       status: "active",
       key_preview: `${formattedKey.slice(0, 24)}...${formattedKey.slice(-10)}`,
