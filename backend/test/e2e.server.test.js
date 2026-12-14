@@ -363,6 +363,18 @@ test("Full E2E: HTTP/HTTPS + Auth + Legacy NVR + ISUP 5.0 TLS + STUN/WS P2P + VD
     });
 
     try {
+      const preClaimDevs = await reqRaw(`${httpsBase}/api/v1/devices`, {
+        headers: { Authorization: `Bearer ${bearer}` },
+      });
+      assert.equal(preClaimDevs.status, 200);
+      const autoDevPre = preClaimDevs.json.devices.find((d) => d.device_uid === "VGL-AUTO-01");
+      assert.ok(autoDevPre, "Unclaimed auto-registered NVR should appear in super_admin device list");
+      assert.equal(autoDevPre.category_label, "NVR / VMS");
+      assert.equal(autoDevPre.claim_status, "unclaimed");
+      assert.equal(autoDevPre.relay_connected, true);
+      assert.equal(autoDevPre.owner_email, "");
+      assert.equal(autoDevPre.connected_users.length, 0);
+
       const mobReg = await reqRaw(`${httpsBase}/api/nvr/mobile/register`, {
         method: "POST",
         body: { name: "Mobile Admin", email: "mobadmin@acme.test", password: "Str0ng!MobUser#26" },
@@ -388,6 +400,60 @@ test("Full E2E: HTTP/HTTPS + Auth + Legacy NVR + ISUP 5.0 TLS + STUN/WS P2P + VD
       // Give WebSocket loop a brief tick to receive device_claimed notification
       await new Promise((r) => setTimeout(r, 40));
       assert.ok(claimPushReceived && claimPushReceived.claimed === true, "NVR uplink should receive instant device_claimed push");
+
+      // Verify enriched /api/v1/devices and /api/v1/users clearly separate NVR ownership & user linkage
+      const postClaimDevs = await reqRaw(`${httpsBase}/api/v1/devices`, {
+        headers: { Authorization: `Bearer ${bearer}` },
+      });
+      assert.equal(postClaimDevs.status, 200);
+      const autoDevClaimed = postClaimDevs.json.devices.find((d) => d.device_uid === "VGL-AUTO-01");
+      assert.ok(autoDevClaimed);
+      assert.equal(autoDevClaimed.claim_status, "claimed");
+      assert.equal(autoDevClaimed.owner_email, "mobadmin@acme.test");
+      assert.equal(autoDevClaimed.relay_connected, true);
+      assert.equal(autoDevClaimed.camera_count, 1);
+      assert.ok(autoDevClaimed.connected_users.some((u) => u.email === "mobadmin@acme.test" && u.access_type === "owner"));
+
+      const usersAfterClaim = await reqRaw(`${httpsBase}/api/v1/users`, {
+        headers: { Authorization: `Bearer ${bearer}` },
+      });
+      assert.equal(usersAfterClaim.status, 200);
+      const mobUserRow = usersAfterClaim.json.users.find((u) => u.email === "mobadmin@acme.test");
+      assert.ok(mobUserRow);
+      assert.ok(mobUserRow.org_name);
+      assert.equal(mobUserRow.nvr_count, 1);
+      assert.equal(mobUserRow.linked_nvrs[0].device_uid, "VGL-AUTO-01");
+      assert.equal(mobUserRow.linked_nvrs[0].relay_connected, true);
+
+      const guestCreate = await reqRaw(`${httpsBase}/api/v1/users`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${bearer}` },
+        body: { fullName: "Guest Viewer", email: "guestviewer@vigil-portal.local", role: "viewer", password: "Vgl!Gu3stV1ew#2026" },
+      });
+      assert.equal(guestCreate.status, 201);
+
+      const shareRes = await reqRaw(`${httpsBase}/api/v1/shares`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${bearer}` },
+        body: { deviceId: autoDevClaimed.id, recipientEmail: "guestviewer@vigil-portal.local", canLive: true, validHours: 24 },
+      });
+      assert.equal(shareRes.status, 201);
+
+      const postShareDevs = await reqRaw(`${httpsBase}/api/v1/devices`, {
+        headers: { Authorization: `Bearer ${bearer}` },
+      });
+      const autoDevShared = postShareDevs.json.devices.find((d) => d.device_uid === "VGL-AUTO-01");
+      assert.ok(autoDevShared.connected_users.some((u) => u.email === "guestviewer@vigil-portal.local" && u.access_type === "shared"));
+
+      const usersAfterShare = await reqRaw(`${httpsBase}/api/v1/users`, {
+        headers: { Authorization: `Bearer ${bearer}` },
+      });
+      const guestUserRow = usersAfterShare.json.users.find((u) => u.email === "guestviewer@vigil-portal.local");
+      assert.ok(guestUserRow);
+      assert.equal(guestUserRow.nvr_count, 2); // 1 claimed org NVR from step 3 + 1 shared NVR
+      const guestSharedNvr = guestUserRow.linked_nvrs.find((n) => n.device_uid === "VGL-AUTO-01");
+      assert.ok(guestSharedNvr);
+      assert.equal(guestSharedNvr.access_type, "shared");
 
       const vdOk = await reqRaw(`${httpsBase}/api/nvr/mobile/verify-device`, {
         method: "POST",

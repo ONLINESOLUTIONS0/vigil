@@ -616,7 +616,21 @@ export async function createVigilPortalApp({
         return sendJson(req, res, r.status, r.data || { error: r.error });
       }
       if (req.method === "GET" && pathname === "/api/v1/users") {
-        const list = store.filterByScope(store.state.portal_users, actor, actingOrgHdr).map(iam.sanitizeUser);
+        const orgMap = new Map(store.state.organizations.map((o) => [o.id, o]));
+        const list = store.filterByScope(store.state.portal_users, actor, actingOrgHdr).map((u) => {
+          const safeUser = iam.sanitizeUser(u);
+          const org = orgMap.get(u.org_id);
+          const linkedDevices = deviceFleet.listLinkedDevicesForUser(u, { iam, isUplinkFn: p2p.isNvrUplinkConnected });
+          const linkedNvrs = linkedDevices.filter((d) => d.device_category === "nvr");
+          return {
+            ...safeUser,
+            org_name: org?.name || "",
+            org_type: org?.org_type || "",
+            linked_devices: linkedDevices,
+            linked_nvrs: linkedNvrs,
+            nvr_count: linkedNvrs.length,
+          };
+        });
         return sendJson(req, res, 200, { users: list });
       }
       if (req.method === "POST" && pathname === "/api/v1/users") {
@@ -630,8 +644,20 @@ export async function createVigilPortalApp({
 
       // Devices, Onboarding & Shares
       if (req.method === "GET" && pathname === "/api/v1/devices") {
-        const list = store.filterByScope(store.state.devices, actor, actingOrgHdr).map(deviceFleet.sanitizeDevice);
-        return sendJson(req, res, 200, { devices: list });
+        const list = store.filterByScope(store.state.devices, actor, actingOrgHdr).map((d) =>
+          deviceFleet.sanitizeDevice(d, { relayConnected: p2p.isNvrUplinkConnected(d.device_uid) })
+        );
+        const nvrs = list.filter((d) => d.device_category === "nvr");
+        return sendJson(req, res, 200, {
+          devices: list,
+          summary: {
+            total: list.length,
+            nvrs: nvrs.length,
+            nvrs_online: nvrs.filter((d) => d.online).length,
+            other_devices: list.length - nvrs.length,
+            unclaimed: list.filter((d) => d.claim_status === "unclaimed").length,
+          },
+        });
       }
       if (req.method === "POST" && pathname === "/api/v1/devices") {
         const r = deviceFleet.registerDeviceManual(actor, { ...body, orgId: body.orgId || actingOrgHdr }, ip);
@@ -642,7 +668,7 @@ export async function createVigilPortalApp({
         return sendJson(req, res, r.status, r.data || { error: r.error });
       }
       if (req.method === "POST" && pathname === "/api/v1/devices/claim") {
-        const r = deviceFleet.claimOrPairDeviceForUser(actor, body, ip, { iam, isUplinkFn: p2p.isNvrUplinkConnected });
+        const r = deviceFleet.claimOrPairDeviceForUser(actor, { ...body, orgId: body.orgId || actingOrgHdr }, ip, { iam, isUplinkFn: p2p.isNvrUplinkConnected });
         return sendJson(req, res, r.status, r.data || { error: r.error });
       }
       if (req.method === "POST" && pathname === "/api/v1/devices/unbind") {

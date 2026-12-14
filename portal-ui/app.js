@@ -4,6 +4,13 @@ const state = {
   actingOrgId: "",
   lastLoginPass: "",
   activeTab: "overview",
+  devices: [],
+  users: [],
+  nvrSearch: "",
+  nvrFilter: "all",
+  userSearch: "",
+  otherSearch: "",
+  otherCategory: "all",
 };
 
 const $ = (id) => document.getElementById(id);
@@ -92,14 +99,20 @@ function updateOrgLabel(orgId) {
   const org = state.orgs.find((o) => String(o.id) === String(orgId));
   const labelEl = $("sidebarOrgLabel");
   if (labelEl) {
-    labelEl.textContent = org ? `${org.name} (${org.org_type})` : "Platform Root";
+    labelEl.textContent = org
+      ? `${org.name} (${org.org_type})`
+      : state.orgs.length > 1 || state.user?.role === "super_admin"
+        ? `All Organizations (${state.orgs.length})`
+        : "Platform Root";
   }
 }
 
 const BADGE_CLASS_MAP = {
   online: "ok",
+  "online (wss relay)": "ok",
   bound: "ok",
   active: "ok",
+  enabled: "ok",
   allow: "ok",
   present: "ok",
   offline: "danger",
@@ -107,13 +120,48 @@ const BADGE_CLASS_MAP = {
   absent: "danger",
   revoked: "danger",
   expired: "danger",
+  suspended: "danger",
   ring: "warn",
   alert: "warn",
   late: "warn",
-  "unclaimed (ready)": "info",
+  unclaimed: "warn",
+  "unclaimed (ready)": "warn",
+  pending: "warn",
+  off: "muted",
+  "nvr / vms": "nvr",
+  "ip camera": "info",
+  "access controller": "info",
+  "vdp door station": "info",
+  "vdp indoor monitor": "info",
+  "attendance terminal": "info",
+  "super admin": "warn",
+  "partner admin": "info",
+  "org owner": "nvr",
+  operator: "ok",
+  viewer: "muted",
 };
 
+const ROLE_LABELS = {
+  super_admin: "Super Admin",
+  partner_admin: "Partner Admin",
+  org_owner: "Org Owner",
+  operator: "Operator",
+  viewer: "Viewer",
+};
+
+const ACCESS_LABELS = {
+  owner: "Owner",
+  org_member: "Org",
+  shared: "Shared",
+  local_bookmark: "Local",
+};
+
+function formatRoleLabel(role) {
+  return ROLE_LABELS[role] || String(role || "-");
+}
+
 function buildCellNode(rawValue) {
+  if (rawValue instanceof Node) return rawValue;
   const text = String(rawValue ?? "");
   const badgeVariant = BADGE_CLASS_MAP[text.trim().toLowerCase()];
   if (!badgeVariant) return null;
@@ -136,12 +184,13 @@ async function api(url, opts = {}) {
   return data;
 }
 
-function renderTable(container, headers, rows, actionBuilder = null) {
+function renderTable(container, headers, rows, actionBuilder = null, emptyMessage = "No records yet.") {
+  if (!container) return;
   container.textContent = "";
   if (!rows.length) {
     const empty = document.createElement("div");
     empty.className = "empty-state";
-    empty.textContent = "No records yet.";
+    empty.textContent = emptyMessage;
     container.appendChild(empty);
     return;
   }
@@ -194,6 +243,255 @@ function renderTable(container, headers, rows, actionBuilder = null) {
   container.appendChild(table);
 }
 
+function formatConnectionStatus(d) {
+  if (d.relay_connected) return "Online (WSS Relay)";
+  return d.online ? "Online" : "Offline";
+}
+
+function buildTextStack(primaryText, secondaryText = "") {
+  const wrap = document.createElement("div");
+  wrap.className = "cell-stack";
+  const main = document.createElement("span");
+  main.textContent = primaryText || "-";
+  wrap.appendChild(main);
+  if (secondaryText) {
+    const sub = document.createElement("span");
+    sub.className = "cell-sub";
+    sub.textContent = secondaryText;
+    wrap.appendChild(sub);
+  }
+  return wrap;
+}
+
+function buildNvrUsersNode(dev) {
+  if (dev.claim_status === "unclaimed") {
+    return buildTextStack("Unclaimed (No User)", "Ready to bind via Claim Form");
+  }
+  const connected = Array.isArray(dev.connected_users) ? dev.connected_users : [];
+  const ownerPrimary = dev.owner_name || dev.owner_email || connected[0]?.full_name || connected[0]?.email || "-";
+  const extras = [];
+  if (dev.owner_email && dev.owner_name && dev.owner_email !== dev.owner_name) {
+    extras.push(dev.owner_email);
+  }
+  const others = connected.filter((u) => u.email !== dev.owner_email);
+  if (others.length) {
+    extras.push(`+${others.length} linked: ${others.slice(0, 2).map((u) => u.email).join(", ")}`);
+  }
+  return buildTextStack(ownerPrimary, extras.join(" · "));
+}
+
+function buildUserNvrsNode(user) {
+  const nvrs = Array.isArray(user.linked_nvrs) ? user.linked_nvrs : [];
+  if (!nvrs.length) {
+    const none = document.createElement("span");
+    none.className = "cell-sub";
+    none.textContent = "No NVR connected";
+    return none;
+  }
+  const list = document.createElement("div");
+  list.className = "chip-list";
+  for (const nvr of nvrs) {
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = `nvr-chip ${nvr.online ? "is-online" : "is-offline"}`;
+    chip.title = `${nvr.device_uid} — ${nvr.site_name || nvr.device_uid} (${nvr.relay_connected ? "WSS Relay Online" : nvr.online ? "Online" : "Offline"})`;
+    chip.addEventListener("click", () => {
+      state.nvrSearch = nvr.device_uid;
+      state.nvrFilter = "all";
+      const searchEl = $("nvrSearchInput");
+      const filterEl = $("nvrStatusFilter");
+      if (searchEl) searchEl.value = nvr.device_uid;
+      if (filterEl) filterEl.value = "all";
+      switchTab("nvrs");
+      renderNvrsSection();
+    });
+
+    const dot = document.createElement("span");
+    dot.className = "chip-dot";
+    const uidSpan = document.createElement("span");
+    const siteTag = nvr.site_name && nvr.site_name !== nvr.device_uid ? ` (${nvr.site_name})` : "";
+    const roleTag = ACCESS_LABELS[nvr.access_type] || "";
+    uidSpan.textContent = `${nvr.device_uid}${siteTag}${roleTag ? ` · ${roleTag}` : ""}`;
+    chip.append(dot, uidSpan);
+    list.appendChild(chip);
+  }
+  return list;
+}
+
+function renderNvrsSection() {
+  const nvrs = state.devices.filter((d) => d.device_category === "nvr");
+  const q = state.nvrSearch.trim().toLowerCase();
+  const mode = state.nvrFilter;
+  const filtered = nvrs.filter((d) => {
+    if (mode === "online" && !d.online) return false;
+    if (mode === "claimed" && d.claim_status === "unclaimed") return false;
+    if (mode === "unclaimed" && d.claim_status !== "unclaimed") return false;
+    if (!q) return true;
+    const userText = (d.connected_users || []).map((u) => `${u.full_name} ${u.email}`).join(" ");
+    const hay = `${d.device_uid} ${d.site_name || ""} ${d.org_name || ""} ${d.owner_name || ""} ${d.owner_email || ""} ${d.lan_ip || ""} ${d.vpn_ip || ""} ${userText}`.toLowerCase();
+    return hay.includes(q);
+  });
+
+  renderTable(
+    $("nvrsTable"),
+    ["NVR UID", "Site / Name", "Type", "Owner / Connected Users", "Organization", "Connection", "Claim Status", "LAN IP / Cameras"],
+    filtered.map((d) => ({
+      raw: d,
+      cells: [
+        d.device_uid,
+        d.site_name || d.device_uid,
+        d.category_label || "NVR / VMS",
+        buildNvrUsersNode(d),
+        d.org_name || "-",
+        formatConnectionStatus(d),
+        d.claim_status === "unclaimed" ? "Unclaimed (Ready)" : "Bound",
+        buildTextStack(d.lan_ip || d.vpn_ip || "-", `${d.camera_count || 0} cam (${d.online_cameras || 0} online)`),
+      ],
+    })),
+    (d) => {
+      if (d.claim_status === "unclaimed") {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "btn primary sm";
+        b.textContent = "Bind / Claim";
+        b.addEventListener("click", () => {
+          const form = $("claimNvrForm");
+          if (!form) return;
+          const uidInput = form.querySelector('input[name="device_uid"]');
+          const codeInput = form.querySelector('input[name="verify_code"]');
+          if (uidInput) uidInput.value = d.device_uid;
+          form.scrollIntoView({ behavior: "smooth", block: "center" });
+          codeInput?.focus();
+          showToast(`Entered ${d.device_uid} — provide verification code to bind.`, "info");
+        });
+        return b;
+      }
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "btn secondary sm";
+      b.textContent = "Unbind";
+      b.addEventListener("click", async () => {
+        try {
+          await api("/api/v1/devices/unbind", { method: "POST", body: { device_uid: d.device_uid } });
+          showToast(`Unbound ${d.device_uid}`, "ok");
+          await refreshAll();
+        } catch (err) {
+          showToast(err.message, "error");
+        }
+      });
+      return b;
+    },
+    "No NVRs match the current filter."
+  );
+}
+
+function renderUsersSection() {
+  const q = state.userSearch.trim().toLowerCase();
+  const filtered = state.users.filter((u) => {
+    if (!q) return true;
+    const nvrText = (u.linked_nvrs || []).map((n) => `${n.device_uid} ${n.site_name || ""}`).join(" ");
+    const hay = `${u.full_name || ""} ${u.email || ""} ${u.role || ""} ${u.org_name || ""} ${nvrText}`.toLowerCase();
+    return hay.includes(q);
+  });
+
+  renderTable(
+    $("usersTable"),
+    ["Full Name", "Email", "Role", "Organization", "Connected NVR(s)", "Status", "MFA"],
+    filtered.map((u) => ({
+      raw: u,
+      cells: [
+        u.full_name || "-",
+        u.email,
+        formatRoleLabel(u.role),
+        u.org_name || "-",
+        buildUserNvrsNode(u),
+        u.status === "pending_verification" ? "Pending" : (u.status === "active" ? "Active" : "Suspended"),
+        u.mfa_enabled ? "Enabled" : "Off",
+      ],
+    })),
+    null,
+    "No users match the current filter."
+  );
+
+  const shareNvrSel = $("shareNvrSelect");
+  if (shareNvrSel) {
+    shareNvrSel.textContent = "";
+    const boundNvrs = state.devices.filter((d) => d.device_category === "nvr" && d.claim_status !== "unclaimed");
+    if (!boundNvrs.length) {
+      const opt = document.createElement("option");
+      opt.value = "";
+      opt.textContent = "No bound NVR available yet";
+      shareNvrSel.appendChild(opt);
+    } else {
+      for (const n of boundNvrs) {
+        const opt = document.createElement("option");
+        opt.value = n.id;
+        opt.textContent = `${n.device_uid}${n.site_name ? ` — ${n.site_name}` : ""}`;
+        shareNvrSel.appendChild(opt);
+      }
+    }
+  }
+
+  const dl = $("shareUserList");
+  if (dl) {
+    dl.textContent = "";
+    for (const u of state.users) {
+      if (u.status !== "active") continue;
+      const opt = document.createElement("option");
+      opt.value = u.email;
+      opt.textContent = `${u.full_name || u.email} (${u.org_name || u.role})`;
+      dl.appendChild(opt);
+    }
+  }
+}
+
+function renderOtherDevicesSection() {
+  const others = state.devices.filter((d) => d.device_category !== "nvr");
+  const q = state.otherSearch.trim().toLowerCase();
+  const cat = state.otherCategory;
+  const filtered = others.filter((d) => {
+    if (cat !== "all" && d.device_category !== cat) return false;
+    if (!q) return true;
+    const hay = `${d.device_uid} ${d.category_label || d.device_category} ${d.protocol || ""} ${d.org_name || ""} ${d.hardware_id || ""}`.toLowerCase();
+    return hay.includes(q);
+  });
+
+  renderTable(
+    $("otherDevicesTable"),
+    ["Device UID", "Device Type", "Protocol", "Organization", "Status", "Claim Status", "Hardware ID"],
+    filtered.map((d) => ({
+      raw: d,
+      cells: [
+        d.device_uid,
+        d.category_label || d.device_category,
+        d.protocol,
+        d.org_name || "-",
+        formatConnectionStatus(d),
+        d.claim_status === "unclaimed" ? "Unclaimed (Ready)" : "Bound",
+        d.hardware_id || "-",
+      ],
+    })),
+    (d) => {
+      if (d.claim_status === "unclaimed") return null;
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "btn secondary sm";
+      b.textContent = "Unbind";
+      b.addEventListener("click", async () => {
+        try {
+          await api("/api/v1/devices/unbind", { method: "POST", body: { device_uid: d.device_uid } });
+          showToast(`Unbound ${d.device_uid}`, "ok");
+          await refreshAll();
+        } catch (err) {
+          showToast(err.message, "error");
+        }
+      });
+      return b;
+    },
+    "No non-NVR hardware registered yet."
+  );
+}
+
 async function refreshAll() {
   const refreshBtn = $("refreshAllBtn");
   if (refreshBtn) {
@@ -201,8 +499,9 @@ async function refreshAll() {
     refreshBtn.textContent = "Refreshing...";
   }
   try {
-    const [devs, doors, att, vdp, lics, logs, evs] = await Promise.all([
+    const [devs, usrs, doors, att, vdp, lics, logs, evs] = await Promise.all([
       api("/api/v1/devices"),
+      api("/api/v1/users"),
       api("/api/v1/acs/doors"),
       api("/api/v1/attendance/daily"),
       api("/api/v1/vdp/calls"),
@@ -211,67 +510,90 @@ async function refreshAll() {
       api("/api/v1/events"),
     ]);
 
+    state.devices = devs.devices || [];
+    state.users = usrs.users || [];
+
+    const nvrs = state.devices.filter((d) => d.device_category === "nvr");
+    const otherDevices = state.devices.filter((d) => d.device_category !== "nvr");
+    const onlineNvrsCount = nvrs.filter((d) => d.online).length;
+    const unclaimedNvrsCount = nvrs.filter((d) => d.claim_status === "unclaimed").length;
+    const usersWithNvrCount = state.users.filter((u) => (u.linked_nvrs || []).length > 0).length;
+    const activeVdpCalls = (vdp.calls || []).filter((c) => c.status === "ring").length;
+
+    if ($("navCountNvrs")) $("navCountNvrs").textContent = String(nvrs.length);
+    if ($("navCountUsers")) $("navCountUsers").textContent = String(state.users.length);
+    if ($("navCountOther")) $("navCountOther").textContent = String(otherDevices.length);
+
     const kpis = [
-      ["Registered Devices", devs.devices.length],
-      ["Access Doors", doors.doors.length],
-      ["Active VDP Calls", vdp.calls.filter((c) => c.status === "ring").length],
-      ["Daily Attendance Rows", att.rows.length],
-      ["Audit Chain Entries", logs.logs.length],
+      { label: "NVRs", val: nvrs.length, sub: `${onlineNvrsCount} online · ${unclaimedNvrsCount} unclaimed`, tab: "nvrs" },
+      { label: "Portal Users", val: state.users.length, sub: `${usersWithNvrCount} connected to NVR`, tab: "users" },
+      { label: "Other Devices", val: otherDevices.length, sub: "Cameras / ACS / VDP / Att.", tab: "fleet" },
+      { label: "Access Doors", val: (doors.doors || []).length, sub: `${activeVdpCalls} active VDP calls`, tab: "acs" },
+      { label: "Audit Entries", val: (logs.logs || []).length, sub: `${(att.rows || []).length} attendance rows`, tab: "security" },
     ];
     const kpiWrap = $("overviewKpis");
     kpiWrap.textContent = "";
-    for (const [label, val] of kpis) {
-      const box = document.createElement("div");
-      box.className = "kpi-box";
+    for (const kpi of kpis) {
+      const box = document.createElement("button");
+      box.type = "button";
+      box.className = "kpi-box clickable";
+      box.addEventListener("click", () => switchTab(kpi.tab));
       const t = document.createElement("div");
       t.className = "muted small";
-      t.textContent = label;
+      t.textContent = kpi.label;
       const v = document.createElement("div");
       v.className = "kpi-val";
-      v.textContent = String(val);
-      box.append(t, v);
+      v.textContent = String(kpi.val);
+      const s = document.createElement("div");
+      s.className = "kpi-sub";
+      s.textContent = kpi.sub;
+      box.append(t, v, s);
       kpiWrap.appendChild(box);
     }
 
     renderTable(
-      $("devicesTable"),
-      ["UID", "Category", "Protocol", "Online", "Claim Status", "Hardware ID"],
-      devs.devices.map((d) => ({
+      $("overviewNvrsTable"),
+      ["NVR UID", "Site / Name", "Owner / User", "Connection", "Claim"],
+      nvrs.slice(0, 8).map((d) => ({
         raw: d,
         cells: [
           d.device_uid,
-          d.device_category,
-          d.protocol,
-          d.online ? "Online" : "Offline",
-          d.claim_status === "unclaimed" ? "Unclaimed (Ready)" : "Bound",
-          d.hardware_id || "-",
+          d.site_name || d.device_uid,
+          buildNvrUsersNode(d),
+          formatConnectionStatus(d),
+          d.claim_status === "unclaimed" ? "Unclaimed" : "Bound",
         ],
       })),
-      (d) => {
-        if (d.claim_status === "unclaimed") return null;
-        const b = document.createElement("button");
-        b.type = "button";
-        b.className = "btn secondary sm";
-        b.textContent = "Unbind";
-        b.addEventListener("click", async () => {
-          try {
-            await api("/api/v1/devices/unbind", { method: "POST", body: { device_uid: d.device_uid } });
-            showToast(`Unbound ${d.device_uid}`, "ok");
-            await refreshAll();
-          } catch (err) {
-            showToast(err.message, "error");
-          }
-        });
-        return b;
-      }
+      null,
+      "No NVRs registered in this scope yet."
     );
+
+    renderTable(
+      $("overviewUsersTable"),
+      ["User", "Role", "Organization", "Connected NVR(s)"],
+      state.users.slice(0, 8).map((u) => ({
+        raw: u,
+        cells: [
+          buildTextStack(u.full_name || u.email, u.email),
+          formatRoleLabel(u.role),
+          u.org_name || "-",
+          buildUserNvrsNode(u),
+        ],
+      })),
+      null,
+      "No portal users in this scope yet."
+    );
+
+    renderNvrsSection();
+    renderUsersSection();
+    renderOtherDevicesSection();
 
     const devSel = $("doorDeviceSelect");
     devSel.textContent = "";
-    for (const d of devs.devices) {
+    for (const d of state.devices) {
       const opt = document.createElement("option");
       opt.value = d.id;
-      opt.textContent = `${d.device_uid} (${d.device_category})`;
+      opt.textContent = `${d.device_uid} (${d.category_label || d.device_category})`;
       devSel.appendChild(opt);
     }
 
@@ -335,17 +657,45 @@ async function enterPortal(meData) {
   state.orgs = meData.organizations || [];
   $("loginView").classList.add("hidden");
   $("appShell").classList.remove("hidden");
-  $("curUserBadge").textContent = `${state.user.email} (${state.user.role})`;
+  $("curUserBadge").textContent = `${state.user.email} (${formatRoleLabel(state.user.role)})`;
+
   const sel = $("orgScopeSelect");
   sel.textContent = "";
+  const showAllOption = state.user.role === "super_admin" || state.orgs.length > 1;
+  if (showAllOption) {
+    const allOpt = document.createElement("option");
+    allOpt.value = "";
+    allOpt.textContent = `All Organizations (${state.orgs.length})`;
+    sel.appendChild(allOpt);
+  }
   for (const o of state.orgs) {
     const opt = document.createElement("option");
     opt.value = o.id;
     opt.textContent = `${o.name} (${o.org_type})`;
     sel.appendChild(opt);
   }
-  state.actingOrgId = state.orgs[0]?.id || state.user.org_id;
+  state.actingOrgId = showAllOption ? "" : (state.orgs[0]?.id || state.user.org_id);
+  sel.value = state.actingOrgId;
   updateOrgLabel(state.actingOrgId);
+
+  const userOrgSel = $("userOrgSelect");
+  if (userOrgSel) {
+    userOrgSel.textContent = "";
+    for (const o of state.orgs) {
+      const opt = document.createElement("option");
+      opt.value = o.id;
+      opt.textContent = `${o.name} (${o.org_type})`;
+      userOrgSel.appendChild(opt);
+    }
+    userOrgSel.value = state.user.org_id || state.orgs[0]?.id || "";
+  }
+
+  $("createUserForm")?.classList.toggle(
+    "hidden",
+    !["super_admin", "partner_admin", "org_owner"].includes(state.user.role)
+  );
+  $("shareNvrForm")?.classList.toggle("hidden", state.user.role === "viewer");
+
   await refreshAll();
 }
 
@@ -444,13 +794,83 @@ $("logoutBtn").addEventListener("click", async () => {
   location.reload();
 });
 
+document.querySelectorAll("[data-goto-tab]").forEach((btn) => {
+  btn.addEventListener("click", () => switchTab(btn.dataset.gotoTab));
+});
+
+$("nvrSearchInput")?.addEventListener("input", (e) => {
+  state.nvrSearch = e.target.value;
+  renderNvrsSection();
+});
+
+$("nvrStatusFilter")?.addEventListener("change", (e) => {
+  state.nvrFilter = e.target.value;
+  renderNvrsSection();
+});
+
+$("userSearchInput")?.addEventListener("input", (e) => {
+  state.userSearch = e.target.value;
+  renderUsersSection();
+});
+
+$("otherDeviceSearchInput")?.addEventListener("input", (e) => {
+  state.otherSearch = e.target.value;
+  renderOtherDevicesSection();
+});
+
+$("otherCategoryFilter")?.addEventListener("change", (e) => {
+  state.otherCategory = e.target.value;
+  renderOtherDevicesSection();
+});
+
+$("createUserForm")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    const fd = new FormData(e.target);
+    const body = Object.fromEntries(fd);
+    const res = await api("/api/v1/users", { method: "POST", body });
+    e.target.reset();
+    if ($("userOrgSelect")) $("userOrgSelect").value = state.actingOrgId || state.user?.org_id || state.orgs[0]?.id || "";
+    showToast(`Created user ${res.user?.email || body.email}`, "ok");
+    await refreshAll();
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+});
+
+$("shareNvrForm")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    const fd = new FormData(e.target);
+    const body = {
+      deviceId: fd.get("deviceId"),
+      recipientEmail: fd.get("recipientEmail"),
+      validHours: Number(fd.get("validHours") || 0),
+      canLive: true,
+      canPlayback: fd.get("canPlayback") === "on",
+      canPtz: fd.get("canPtz") === "on",
+    };
+    if (!body.deviceId) throw new Error("Select a bound NVR first.");
+    await api("/api/v1/shares", { method: "POST", body });
+    e.target.reset();
+    showToast(`Shared NVR access with ${body.recipientEmail}`, "ok");
+    await refreshAll();
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+});
+
 $("registerDeviceForm").addEventListener("submit", async (e) => {
   e.preventDefault();
   try {
     const fd = new FormData(e.target);
-    await api("/api/v1/devices", { method: "POST", body: Object.fromEntries(fd) });
+    const payload = Object.fromEntries(fd);
+    await api("/api/v1/devices", { method: "POST", body: payload });
     e.target.reset();
-    showToast("Device registered", "ok");
+    showToast(
+      payload.category === "nvr" ? "NVR registered — view it in the NVRs tab" : "Hardware registered",
+      "ok"
+    );
     await refreshAll();
   } catch (err) {
     showToast(err.message, "error");

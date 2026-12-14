@@ -68,14 +68,33 @@
           </svg>
           <span>Overview &amp; Health</span>
         </button>
-        <button type="button" class="nav-btn" data-tab="fleet">
+        <button type="button" class="nav-btn" data-tab="nvrs">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <rect x="2" y="4" width="20" height="6" rx="1.5" />
             <rect x="2" y="14" width="20" height="6" rx="1.5" />
             <circle cx="6" cy="7" r="1" fill="currentColor" />
             <circle cx="6" cy="17" r="1" fill="currentColor" />
           </svg>
-          <span>Devices &amp; P2P Onboarding</span>
+          <span>NVRs</span>
+          <span class="nav-count" id="navCountNvrs">0</span>
+        </button>
+        <button type="button" class="nav-btn" data-tab="users">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
+            <circle cx="9" cy="7" r="4" />
+            <path d="M23 21v-2a4 4 0 0 0-3-3.87" />
+            <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+          </svg>
+          <span>Users</span>
+          <span class="nav-count" id="navCountUsers">0</span>
+        </button>
+        <button type="button" class="nav-btn" data-tab="fleet">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M23 7l-7 5 7 5V7z" />
+            <rect x="1" y="5" width="15" height="14" rx="2" ry="2" />
+          </svg>
+          <span>Other Devices</span>
+          <span class="nav-count" id="navCountOther">0</span>
         </button>
         <button type="button" class="nav-btn" data-tab="acs">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -139,51 +158,61 @@
 
       <section id="tab-overview" class="tab-panel">
         <div class="kpi-grid" id="overviewKpis"></div>
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head">
+              <h3>NVRs Snapshot</h3>
+              <button type="button" class="btn secondary sm" data-goto-tab="nvrs">View All NVRs</button>
+            </div>
+            <div id="overviewNvrsTable" class="table-wrap"></div>
+          </div>
+          <div class="card">
+            <div class="card-head">
+              <h3>Users &amp; Connected NVRs</h3>
+              <button type="button" class="btn secondary sm" data-goto-tab="users">View All Users</button>
+            </div>
+            <div id="overviewUsersTable" class="table-wrap"></div>
+          </div>
+        </div>
         <div class="card">
           <h3>Recent Events &amp; Linkage Activity</h3>
           <div id="recentEventsTable" class="table-wrap"></div>
         </div>
       </section>
 
-      <section id="tab-fleet" class="tab-panel hidden">
+      <section id="tab-nvrs" class="tab-panel hidden">
+        <div class="card">
+          <div class="card-head">
+            <h3>Registered NVRs</h3>
+            <div class="filter-bar">
+              <input id="nvrSearchInput" type="search" placeholder="Search NVR UID, site, owner, or IP..." aria-label="Search NVRs" />
+              <select id="nvrStatusFilter" aria-label="Filter NVRs">
+                <option value="all">All NVRs</option>
+                <option value="online">Online / Relay Only</option>
+                <option value="claimed">Bound Only</option>
+                <option value="unclaimed">Unclaimed Only</option>
+              </select>
+            </div>
+          </div>
+          <div id="nvrsTable" class="table-wrap"></div>
+        </div>
         <div class="grid-2">
-          <form id="registerDeviceForm" class="card stack">
-            <h3>Register Hardware (NVR / Cam / ACS / VDP / Attendance)</h3>
-            <label>Device UID <input name="deviceUid" placeholder="VGL-ACS-01" /></label>
-            <label>Category
-              <select name="category">
-                <option value="nvr">NVR / VMS</option>
-                <option value="camera">IP Camera</option>
-                <option value="access_controller">Access Controller</option>
-                <option value="vdp_door_station">VDP Door Station</option>
-                <option value="attendance_terminal">Biometric Attendance Terminal</option>
-              </select>
-            </label>
-            <label>Protocol
-              <select name="protocol">
-                <option value="isup5">ISUP 5.0 (EHome TLS)</option>
-                <option value="isapi">ISAPI (REST + Webhooks)</option>
-                <option value="onvif_ac">ONVIF Profile A/C</option>
-                <option value="sip">SIP VDP</option>
-              </select>
-            </label>
-            <label>ISUP 5.0 Encryption Key (min 8 chars) <input name="isupKey" placeholder="StrongKey#2026" /></label>
-            <button type="submit" class="btn primary">Register Device</button>
-          </form>
           <div class="card stack">
-            <h3>Hikvision-Style Quick Bind &amp; Pairing</h3>
+            <h3>Bind Online NVR via UID &amp; Verification Code</h3>
             <form id="claimNvrForm" class="stack">
-              <label>NVR Device UID <input name="device_uid" required placeholder="VGL-XXXXXXXX" /></label>
+              <label>NVR Device UID <input name="device_uid" required placeholder="NVR-84CEEFB2" /></label>
               <label>Verification Code <input name="verify_code" required placeholder="8-char Verification Code" /></label>
               <label>Site Name (Optional) <input name="site_name" placeholder="Head Office NVR" /></label>
               <button type="submit" class="btn primary">Bind Online NVR</button>
             </form>
             <div id="claimResult" class="small muted"></div>
-            <hr />
+          </div>
+          <div class="card stack">
+            <h3>Mint NVR Claim Code (For Portal Onboarding)</h3>
             <form id="pairingTokenForm" class="stack">
-              <label>Or Mint Claim Code (For Portal Entry)
+              <label>Hardware Category
                 <select name="category">
-                  <option value="nvr">NVR</option>
+                  <option value="nvr">NVR / VMS</option>
                   <option value="access_controller">Access Controller</option>
                   <option value="vdp_door_station">VDP Door Station</option>
                 </select>
@@ -193,10 +222,108 @@
             <pre id="pairingResult" class="code-box hidden"></pre>
           </div>
         </div>
-        <div class="card">
-          <h3>Unified Device Fleet</h3>
-          <div id="devicesTable" class="table-wrap"></div>
+      </section>
+
+      <section id="tab-users" class="tab-panel hidden">
+        <div class="grid-2">
+          <form id="createUserForm" class="card stack">
+            <h3>Create Portal User</h3>
+            <label>Full Name <input name="fullName" required placeholder="Rahul Verma" /></label>
+            <label>Email <input name="email" type="email" required placeholder="operator@company.com" /></label>
+            <label>Role
+              <select name="role">
+                <option value="operator">Operator (Live + PTZ + Unlock)</option>
+                <option value="viewer">Viewer (Live + Playback)</option>
+                <option value="org_owner">Organization Owner</option>
+                <option value="partner_admin">Partner Admin</option>
+              </select>
+            </label>
+            <label>Organization
+              <select id="userOrgSelect" name="orgId"></select>
+            </label>
+            <label>Password (min 12 chars) <input name="password" type="password" required minlength="12" placeholder="StrongPass#2026" /></label>
+            <button type="submit" class="btn primary">Create User</button>
+          </form>
+          <form id="shareNvrForm" class="card stack">
+            <h3>Grant / Share NVR Access to User</h3>
+            <label>NVR
+              <select id="shareNvrSelect" name="deviceId" required></select>
+            </label>
+            <label>User Email
+              <input id="shareUserEmail" name="recipientEmail" type="email" required list="shareUserList" placeholder="user@company.com" />
+              <datalist id="shareUserList"></datalist>
+            </label>
+            <label>Access Validity
+              <select name="validHours">
+                <option value="0">Permanent (10 Years)</option>
+                <option value="24">24 Hours</option>
+                <option value="168">7 Days</option>
+              </select>
+            </label>
+            <div class="check-row">
+              <label class="inline-check"><input type="checkbox" name="canPlayback" checked /> Allow Playback</label>
+              <label class="inline-check"><input type="checkbox" name="canPtz" /> Allow PTZ</label>
+            </div>
+            <button type="submit" class="btn secondary">Share NVR Access</button>
+          </form>
         </div>
+        <div class="card">
+          <div class="card-head">
+            <h3>Users &amp; Connected NVRs</h3>
+            <div class="filter-bar">
+              <input id="userSearchInput" type="search" placeholder="Search name, email, role, org, or NVR UID..." aria-label="Search users" />
+            </div>
+          </div>
+          <div id="usersTable" class="table-wrap"></div>
+        </div>
+      </section>
+
+      <section id="tab-fleet" class="tab-panel hidden">
+        <div class="card">
+          <div class="card-head">
+            <h3>Other Devices (Cameras, Access, VDP &amp; Attendance)</h3>
+            <div class="filter-bar">
+              <input id="otherDeviceSearchInput" type="search" placeholder="Search UID, org, or hardware ID..." aria-label="Search other devices" />
+              <select id="otherCategoryFilter" aria-label="Filter device categories">
+                <option value="all">All Categories</option>
+                <option value="camera">IP Camera</option>
+                <option value="access_controller">Access Controller</option>
+                <option value="vdp_door_station">VDP Door Station</option>
+                <option value="vdp_indoor_monitor">VDP Indoor Monitor</option>
+                <option value="attendance_terminal">Attendance Terminal</option>
+              </select>
+            </div>
+          </div>
+          <div id="otherDevicesTable" class="table-wrap"></div>
+        </div>
+        <form id="registerDeviceForm" class="card stack">
+          <h3>Register Other Hardware (Camera / ACS / VDP / Attendance / Manual NVR)</h3>
+          <div class="grid-2">
+            <label>Device UID <input name="deviceUid" placeholder="VGL-ACS-01" /></label>
+            <label>Category
+              <select name="category">
+                <option value="camera" selected>IP Camera</option>
+                <option value="access_controller">Access Controller</option>
+                <option value="vdp_door_station">VDP Door Station</option>
+                <option value="vdp_indoor_monitor">VDP Indoor Monitor</option>
+                <option value="attendance_terminal">Biometric Attendance Terminal</option>
+                <option value="nvr">NVR / VMS (Manual Entry)</option>
+              </select>
+            </label>
+            <label>Protocol
+              <select name="protocol">
+                <option value="isapi">ISAPI (REST + Webhooks)</option>
+                <option value="isup5">ISUP 5.0 (EHome TLS)</option>
+                <option value="onvif_ac">ONVIF Profile A/C</option>
+                <option value="sip">SIP VDP</option>
+              </select>
+            </label>
+            <label>ISUP 5.0 Encryption Key (if ISUP 5.0, min 8 chars) <input name="isupKey" placeholder="StrongKey#2026" /></label>
+          </div>
+          <div>
+            <button type="submit" class="btn primary">Register Hardware</button>
+          </div>
+        </form>
       </section>
 
       <section id="tab-acs" class="tab-panel hidden">
@@ -311,27 +438,30 @@
         </svg>
         <span>Overview</span>
       </button>
-      <button type="button" class="bottom-nav-btn" data-tab="fleet">
+      <button type="button" class="bottom-nav-btn" data-tab="nvrs">
         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <rect x="2" y="4" width="20" height="6" rx="1.5" />
           <rect x="2" y="14" width="20" height="6" rx="1.5" />
           <circle cx="6" cy="7" r="1" fill="currentColor" />
           <circle cx="6" cy="17" r="1" fill="currentColor" />
         </svg>
+        <span>NVRs</span>
+      </button>
+      <button type="button" class="bottom-nav-btn" data-tab="users">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
+          <circle cx="9" cy="7" r="4" />
+          <path d="M23 21v-2a4 4 0 0 0-3-3.87" />
+          <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+        </svg>
+        <span>Users</span>
+      </button>
+      <button type="button" class="bottom-nav-btn" data-tab="fleet">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M23 7l-7 5 7 5V7z" />
+          <rect x="1" y="5" width="15" height="14" rx="2" ry="2" />
+        </svg>
         <span>Devices</span>
-      </button>
-      <button type="button" class="bottom-nav-btn" data-tab="acs">
-        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <rect x="4" y="11" width="16" height="10" rx="2" />
-          <path d="M8 11V7a4 4 0 0 1 8 0v4" />
-        </svg>
-        <span>Doors</span>
-      </button>
-      <button type="button" class="bottom-nav-btn" data-tab="vdp">
-        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.362 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.338 1.85.573 2.81.7A2 2 0 0 1 22 16.92z" />
-        </svg>
-        <span>VDP</span>
       </button>
       <button type="button" class="bottom-nav-btn" data-action="open-menu">
         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
