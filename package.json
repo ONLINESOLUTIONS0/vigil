@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "start": "node backend/src/server.js",
-    "test": "node --test backend/test/*.test.js"
+    "test": "node --test backend/test"
   },
   "engines": {
     "node": ">=20.0.0"

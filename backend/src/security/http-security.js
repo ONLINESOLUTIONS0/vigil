@@ -1,8 +1,15 @@
-export function buildSecurityHeaders(req) {
+export function buildSecurityHeaders(req, { allowRazorpayCheckout = false } = {}) {
   const proto = req?.socket?.encrypted || req?.headers?.["x-forwarded-proto"] === "https";
+  const scriptSrc = allowRazorpayCheckout ? "'self' https://checkout.razorpay.com" : "'self'";
+  const connectSrc = allowRazorpayCheckout
+    ? "'self' https://api.razorpay.com https://lumberjack.razorpay.com wss: ws:"
+    : "'self' wss: ws:";
+  const frameDirective = allowRazorpayCheckout
+    ? "frame-src https://api.razorpay.com https://checkout.razorpay.com; "
+    : "";
   return {
     "Content-Security-Policy":
-      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' wss: ws:; font-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
+      `default-src 'self'; script-src ${scriptSrc}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src ${connectSrc}; font-src 'self'; ${frameDirective}object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'`,
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "DENY",
     "Referrer-Policy": "strict-origin-when-cross-origin",

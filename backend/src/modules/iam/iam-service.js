@@ -9,7 +9,7 @@ const ACCESS_TTL_SEC = 15 * 60; // 15 minutes
 const REFRESH_TTL_MS = 14 * 24 * 60 * 60 * 1000; // 14 days
 const MFA_CHALLENGE_TTL_SEC = 5 * 60;
 
-export function createIamService({ store, secrets, sendOtpHook = null }) {
+export function createIamService({ store, secrets, sendOtpHook = null, mailerHook = null }) {
   function sanitizeUser(u) {
     if (!u) return null;
     return {
@@ -121,7 +121,9 @@ export function createIamService({ store, secrets, sendOtpHook = null }) {
     });
     store.markDirty("portal_users");
 
+    const mailerActive = Boolean(sendOtpHook) || Boolean(mailerHook?.isConfigured?.());
     if (sendOtpHook) Promise.resolve(sendOtpHook(cleanEmail, otpCode)).catch(() => {});
+    else if (mailerActive) Promise.resolve(mailerHook.sendOtpEmail(cleanEmail, otpCode, "verify")).catch(() => {});
     appendAuditEntry(store, {
       orgId,
       actorUserId: user.id,
@@ -479,7 +481,8 @@ export function createIamService({ store, secrets, sendOtpHook = null }) {
       return { status: 409, error: "An account with this email already exists." };
     }
 
-    const requireOtp = Boolean(sendOtpHook) || process.env.VIGIL_MOBILE_REQUIRE_OTP === "1";
+    const mailerActive = Boolean(sendOtpHook) || Boolean(mailerHook?.isConfigured?.());
+    const requireOtp = mailerActive || process.env.VIGIL_MOBILE_REQUIRE_OTP === "1";
     if (requireOtp) {
       return startRegistration({ email: cleanEmail, fullName: cleanName, password, orgName: cleanOrg }, ip);
     }
@@ -535,7 +538,8 @@ export function createIamService({ store, secrets, sendOtpHook = null }) {
     if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
       return { status: 400, error: "Valid email address is required." };
     }
-    const requireDelivery = !sendOtpHook && process.env.VIGIL_EXPOSE_TEST_OTP !== "1";
+    const mailerActive = Boolean(sendOtpHook) || Boolean(mailerHook?.isConfigured?.());
+    const requireDelivery = !mailerActive && process.env.VIGIL_EXPOSE_TEST_OTP !== "1";
     if (requireDelivery) {
       return { status: 503, error: "Email OTP delivery is not configured on this portal. Contact your administrator." };
     }
@@ -555,6 +559,7 @@ export function createIamService({ store, secrets, sendOtpHook = null }) {
     });
     store.markDirty("otp_challenges");
     if (sendOtpHook) Promise.resolve(sendOtpHook(cleanEmail, otpCode, "reset")).catch(() => {});
+    else if (mailerHook?.isConfigured?.()) Promise.resolve(mailerHook.sendOtpEmail(cleanEmail, otpCode, "reset")).catch(() => {});
     appendAuditEntry(store, { orgId: user.org_id, actorUserId: user.id, actorEmail: cleanEmail, actorIp: ip, action: "password_reset_otp_request", targetRef: user.id, outcome: "success" });
     return {
       status: 200,

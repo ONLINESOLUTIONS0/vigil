@@ -4,18 +4,56 @@ import { signEd25519Data, signRs256Jwt, verifyRs256Jwt } from "../../security/jw
 
 const LIFETIME_EXP = "2099-12-31 23:59:59";
 
+export function computeEffectiveLicenseStatus(lic, nowMs = Date.now()) {
+  if (!lic) return "unlicensed";
+  const st = String(lic.status || "active").toLowerCase();
+  if (st !== "active") return st;
+  const isLifetime = lic.plan_code === "lifetime" || Boolean(lic.expires_at && String(lic.expires_at).startsWith("2099"));
+  if (!isLifetime && lic.expires_at) {
+    const expMs = Date.parse(lic.expires_at);
+    if (Number.isFinite(expMs) && expMs <= nowMs) {
+      return "expired";
+    }
+  }
+  return "active";
+}
+
+export function resolveDeploymentMeta(lic, device = null, fallbackMode = "commercial_vms") {
+  const rawMode = String(
+    lic?.deployment_mode ||
+    lic?.entitlements_json?.deployment_mode ||
+    device?.telemetry_json?.deployment_mode ||
+    fallbackMode ||
+    "commercial_vms"
+  ).trim().toLowerCase();
+  const deploymentMode = rawMode === "non_commercial_hardware" ? "non_commercial_hardware" : "commercial_vms";
+  const rawBinding = String(
+    lic?.hardware_binding ||
+    lic?.entitlements_json?.hardware_binding ||
+    (deploymentMode === "non_commercial_hardware" ? "hardware_locked" : "portable")
+  ).trim().toLowerCase();
+  const hardwareBinding = rawBinding === "hardware_locked" ? "hardware_locked" : "portable";
+  const portable = deploymentMode === "commercial_vms" && hardwareBinding === "portable";
+  const nonCommercial = deploymentMode === "non_commercial_hardware";
+  return { deploymentMode, hardwareBinding, portable, nonCommercial };
+}
+
 export function createLicensingService({ store, secrets }) {
   function issueOnlineLicenseJwt(device, orgName = "") {
     const lic = store.state.licenses.find((l) => l.device_id === device.id && l.license_mode === "online_jwt") || {
       plan_code: "1y",
+      deployment_mode: device.telemetry_json?.deployment_mode || "commercial_vms",
+      hardware_binding: device.telemetry_json?.deployment_mode === "non_commercial_hardware" ? "hardware_locked" : "portable",
       entitlements_json: { vms_channels: 32, acs_doors: 4, vdp_stations: 2, attendance_terminals: 2, cloud_relay_gb: 25 },
       status: "active",
       expires_at: new Date(Date.now() + 365 * 86400_000).toISOString(),
     };
-    const isLifetime = lic.plan_code === "lifetime" || Boolean(lic.expires_at && String(lic.expires_at).startsWith("2099"));
+    const meta = resolveDeploymentMeta(lic, device);
+    const isLifetime = meta.nonCommercial || lic.plan_code === "lifetime" || Boolean(lic.expires_at && String(lic.expires_at).startsWith("2099"));
     const expDateStr = isLifetime
       ? LIFETIME_EXP
       : new Date(lic.expires_at || Date.now() + 365 * 86400_000).toISOString().replace("T", " ").slice(0, 19);
+    const effStatus = computeEffectiveLicenseStatus(lic);
     const graceHours = 720;
     const graceExpSec = Math.floor(Date.now() / 1000) + graceHours * 3600;
     const licExpSec = isLifetime ? graceExpSec : Math.min(graceExpSec, Math.floor(Date.parse(lic.expires_at || Date.now()) / 1000));
@@ -30,15 +68,19 @@ export function createLicensingService({ store, secrets }) {
         device_uid: device.device_uid,
         org_id: device.org_id,
         company_name: orgName,
-        site_name: device.site_name || device.device_uid,
+        site_name: device.telemetry_json?.site_name || device.device_uid,
         vpn_enabled: device.uplink_mode === "p2p" || device.uplink_mode === "isup5",
         allowed_subnets: Array.isArray(device.allowed_subnets) ? device.allowed_subnets : [],
         hardware_id: device.hardware_id || "",
+        deployment_mode: meta.deploymentMode,
+        hardware_binding: meta.hardwareBinding,
+        portable: meta.portable,
+        non_commercial: meta.nonCommercial,
         channel_limit: Number(entitlements.vms_channels || 32),
         entitlements,
-        plan_type: lic.plan_code,
+        plan_type: meta.nonCommercial ? "lifetime" : lic.plan_code,
         is_lifetime: isLifetime,
-        license_status: lic.status,
+        license_status: effStatus,
         license_expires_at: expDateStr,
         offline_grace_hours: graceHours,
         exp: Math.max(Math.floor(Date.now() / 1000) + 300, licExpSec),
@@ -47,76 +89,242 @@ export function createLicensingService({ store, secrets }) {
     );
   }
 
+  function resolveExpiryIso({ planCode, durationDays, expiresAt = "", existingLic = null, extendFromExisting = false }) {
+    if (planCode === "lifetime") return "2099-12-31T23:59:59Z";
+    if (expiresAt) {
+      const clean = String(expiresAt).trim();
+      const parsed = Date.parse(/^\d{4}-\d{2}-\d{2}$/.test(clean) ? `${clean}T23:59:59Z` : clean);
+      if (!Number.isFinite(parsed)) {
+        throw new Error("Invalid expiresAt date format.");
+      }
+      return new Date(parsed).toISOString();
+    }
+    const days = Math.max(1, Number(durationDays || 30));
+    const nowMs = Date.now();
+    let baseMs = nowMs;
+    if (extendFromExisting && existingLic && computeEffectiveLicenseStatus(existingLic, nowMs) === "active" && existingLic.expires_at) {
+      const prevExpMs = Date.parse(existingLic.expires_at);
+      if (Number.isFinite(prevExpMs) && prevExpMs > nowMs && !String(existingLic.expires_at).startsWith("2099")) {
+        baseMs = prevExpMs;
+      }
+    }
+    return new Date(baseMs + days * 86400_000).toISOString();
+  }
+
   function grantOrUpdateLicense(actor, {
     orgId,
-    deviceId,
+    deviceId = "",
+    deviceUid = "",
+    hardwareId = "",
     planCode = "1y",
     durationDays = 365,
+    expiresAt = "",
+    extendFromExisting = false,
+    deploymentMode = "",
+    hardwareBinding = "",
     entitlements = { vms_channels: 32, acs_doors: 4, vdp_stations: 2, attendance_terminals: 2 },
     status = "active",
   }, ip = "") {
     if (!["super_admin", "partner_admin"].includes(actor.role)) {
       return { status: 403, error: "Admin/Partner role required to issue licenses." };
     }
-    const dev = store.state.devices.find((d) => d.id === deviceId && store.assertRecordScope(d, actor));
+    const normUid = String(deviceUid || "").trim().toUpperCase();
+    const dev = store.state.devices.find(
+      (d) => ((deviceId && d.id === deviceId) || (normUid && d.device_uid === normUid)) && store.assertRecordScope(d, actor)
+    );
     if (!dev) return { status: 404, error: "Device not found in authorized scope." };
-
-    const isLife = planCode === "lifetime";
-    const expiresAt = isLife
-      ? "2099-12-31T23:59:59Z"
-      : new Date(Date.now() + Math.max(1, Number(durationDays || 30)) * 86400_000).toISOString();
+    if (!dev.hardware_id && hardwareId && String(hardwareId).trim().length >= 16) {
+      dev.hardware_id = String(hardwareId).trim();
+    }
 
     let lic = store.state.licenses.find((l) => l.device_id === dev.id && l.license_mode === "online_jwt");
+    const meta = resolveDeploymentMeta(
+      { deployment_mode: deploymentMode || lic?.deployment_mode, hardware_binding: hardwareBinding || lic?.hardware_binding },
+      dev,
+      "commercial_vms"
+    );
+    if (meta.nonCommercial && !dev.hardware_id && String(hardwareId || "").trim().length < 16) {
+      return { status: 400, error: "Valid hardware_id (>=16 hex chars) is required for Non-Commercial Hardware NVR." };
+    }
+    const effPlanCode = meta.nonCommercial ? "lifetime" : planCode;
+    const mergedEnt = {
+      ...(entitlements || {}),
+      deployment_mode: meta.deploymentMode,
+      hardware_binding: meta.hardwareBinding,
+      non_commercial: meta.nonCommercial,
+    };
+
+    let resolvedExpiresAt;
+    try {
+      resolvedExpiresAt = resolveExpiryIso({ planCode: effPlanCode, durationDays, expiresAt, existingLic: lic, extendFromExisting });
+    } catch (err) {
+      return { status: 400, error: err.message };
+    }
+
+    dev.telemetry_json = {
+      ...(dev.telemetry_json || {}),
+      deployment_mode: meta.deploymentMode,
+      non_commercial: meta.nonCommercial,
+    };
+    store.markDirty("devices");
+
     if (!lic) {
       lic = {
         id: crypto.randomUUID(),
         org_id: orgId || dev.org_id,
         device_id: dev.id,
         license_mode: "online_jwt",
-        plan_code: planCode,
-        entitlements_json: entitlements,
-        hardware_id_lock: dev.hardware_id || "",
+        plan_code: effPlanCode,
+        deployment_mode: meta.deploymentMode,
+        hardware_binding: meta.hardwareBinding,
+        entitlements_json: mergedEnt,
+        hardware_id_lock: meta.portable ? "" : (dev.hardware_id || ""),
         status,
-        expires_at: expiresAt,
+        expires_at: resolvedExpiresAt,
         issued_by: actor.id,
         created_at: new Date().toISOString(),
       };
       store.state.licenses.push(lic);
     } else {
-      lic.plan_code = planCode;
-      lic.entitlements_json = entitlements;
+      lic.plan_code = effPlanCode;
+      lic.deployment_mode = meta.deploymentMode;
+      lic.hardware_binding = meta.hardwareBinding;
+      lic.entitlements_json = mergedEnt;
       lic.status = status;
-      lic.expires_at = expiresAt;
-      lic.hardware_id_lock = dev.hardware_id || lic.hardware_id_lock;
+      lic.expires_at = resolvedExpiresAt;
+      lic.hardware_id_lock = meta.portable ? "" : (dev.hardware_id || lic.hardware_id_lock);
     }
     store.markDirty("licenses");
-    appendAuditEntry(store, { orgId: dev.org_id, actorUserId: actor.id, actorEmail: actor.email, actorIp: ip, action: "license_issue", targetRef: dev.device_uid, outcome: "success", details: { planCode, status, entitlements } });
+    appendAuditEntry(store, { orgId: dev.org_id, actorUserId: actor.id, actorEmail: actor.email, actorIp: ip, action: "license_issue", targetRef: dev.device_uid, outcome: "success", details: { planCode: effPlanCode, deploymentMode: meta.deploymentMode, hardwareBinding: meta.hardwareBinding, status, expiresAt: resolvedExpiresAt, entitlements: mergedEnt } });
     const org = store.state.organizations.find((o) => o.id === dev.org_id);
     const jwt = issueOnlineLicenseJwt(dev, org?.name || "");
     return { status: 200, data: { ok: true, license: lic, license_jwt: jwt } };
   }
 
+  function grantLicenseFromPaidOrder({
+    device,
+    planCode = "1y",
+    durationDays = 365,
+    isLifetime = false,
+    deploymentMode = "commercial_vms",
+    hardwareBinding = "portable",
+    entitlements = { vms_channels: 32, acs_doors: 4, vdp_stations: 2, attendance_terminals: 2 },
+    extendFromExisting = true,
+    orderNumber = "",
+    customerEmail = "",
+    ip = "",
+  }) {
+    const effectivePlan = isLifetime || planCode === "lifetime" ? "lifetime" : String(planCode || "1y");
+    const meta = resolveDeploymentMeta({ deployment_mode: deploymentMode, hardware_binding: hardwareBinding }, device, "commercial_vms");
+    const mergedEnt = {
+      ...(entitlements || {}),
+      deployment_mode: meta.deploymentMode,
+      hardware_binding: meta.hardwareBinding,
+      non_commercial: meta.nonCommercial,
+    };
+    let lic = store.state.licenses.find((l) => l.device_id === device.id && l.license_mode === "online_jwt");
+    const resolvedExpiresAt = resolveExpiryIso({
+      planCode: effectivePlan,
+      durationDays,
+      existingLic: lic,
+      extendFromExisting,
+    });
+
+    if (!lic) {
+      lic = {
+        id: crypto.randomUUID(),
+        org_id: device.org_id,
+        device_id: device.id,
+        license_mode: "online_jwt",
+        plan_code: effectivePlan,
+        deployment_mode: meta.deploymentMode,
+        hardware_binding: meta.hardwareBinding,
+        entitlements_json: mergedEnt,
+        hardware_id_lock: meta.portable ? "" : (device.hardware_id || ""),
+        status: "active",
+        expires_at: resolvedExpiresAt,
+        issued_by: null,
+        created_at: new Date().toISOString(),
+      };
+      store.state.licenses.push(lic);
+    } else {
+      lic.plan_code = effectivePlan;
+      lic.deployment_mode = meta.deploymentMode;
+      lic.hardware_binding = meta.hardwareBinding;
+      lic.entitlements_json = mergedEnt;
+      lic.status = "active";
+      lic.expires_at = resolvedExpiresAt;
+      lic.hardware_id_lock = meta.portable ? "" : (device.hardware_id || lic.hardware_id_lock);
+    }
+    device.telemetry_json = {
+      ...(device.telemetry_json || {}),
+      deployment_mode: meta.deploymentMode,
+      non_commercial: meta.nonCommercial,
+    };
+    store.markDirty("devices");
+    store.markDirty("licenses");
+    appendAuditEntry(store, {
+      orgId: device.org_id,
+      actorEmail: customerEmail || "self-service-checkout",
+      actorIp: ip,
+      action: "self_service_license_activate",
+      targetRef: device.device_uid,
+      outcome: "success",
+      details: { orderNumber, planCode: effectivePlan, deploymentMode: meta.deploymentMode, expiresAt: resolvedExpiresAt, entitlements: mergedEnt },
+    });
+    const org = store.state.organizations.find((o) => o.id === device.org_id);
+    const jwt = issueOnlineLicenseJwt(device, org?.name || "");
+    return { license: lic, license_jwt: jwt };
+  }
+
   function issueOfflineKey(actor, {
     orgId,
     deviceUid = "",
-    hardwareId,
+    hardwareId = "",
     planCode = "1y",
     durationDays = 365,
+    expiresAt = "",
+    deploymentMode = "commercial_vms",
+    hardwareBinding = "",
+    portable = false,
     entitlements = { vms_channels: 32, acs_doors: 4, vdp_stations: 2, attendance_terminals: 2 },
     prefix = "VGL1",
   }, ip = "") {
     if (!["super_admin", "partner_admin"].includes(actor.role)) {
       return { status: 403, error: "Admin/Partner role required to generate offline keys." };
     }
-    const cleanHw = String(hardwareId || "").trim();
-    if (cleanHw.length < 16) {
-      return { status: 400, error: "Valid hardware_id (>=16 hex chars) is mandatory for offline key locking." };
+    const normUid = String(deviceUid || "").trim().toUpperCase();
+    const matchedDev = normUid
+      ? store.state.devices.find((d) => d.device_uid === normUid && store.assertRecordScope(d, actor))
+      : null;
+    const isNonComm = String(deploymentMode || "").trim().toLowerCase() === "non_commercial_hardware";
+    const isPortable = !isNonComm && (Boolean(portable) || String(hardwareBinding || "").trim().toLowerCase() === "portable" || String(hardwareId || "").trim() === "*");
+    const rawHw = String(hardwareId || matchedDev?.hardware_id || "").trim();
+    const cleanHw = isPortable && !rawHw ? "*" : rawHw;
+    if (!isPortable && cleanHw.length < 16) {
+      return { status: 400, error: "Valid hardware_id (>=16 hex chars) is mandatory for hardware-locked offline keys." };
     }
+    const effectivePlan = isNonComm ? "lifetime" : planCode;
     const jti = crypto.randomUUID();
-    const isLife = planCode === "lifetime";
-    const expStr = isLife
-      ? LIFETIME_EXP
-      : new Date(Date.now() + Math.max(1, Number(durationDays || 30)) * 86400_000).toISOString().replace("T", " ").slice(0, 19);
+    const isLife = effectivePlan === "lifetime";
+    let expStr = LIFETIME_EXP;
+    if (!isLife) {
+      try {
+        const iso = resolveExpiryIso({ planCode: effectivePlan, durationDays, expiresAt });
+        expStr = iso.replace("T", " ").slice(0, 19);
+      } catch (err) {
+        return { status: 400, error: err.message };
+      }
+    }
+
+    const effBinding = isPortable ? "portable" : "hardware_locked";
+    const effMode = isNonComm ? "non_commercial_hardware" : "commercial_vms";
+    const mergedEnt = {
+      ...(entitlements || {}),
+      deployment_mode: effMode,
+      hardware_binding: effBinding,
+      non_commercial: isNonComm,
+    };
 
     const token = signRs256Jwt(
       {
@@ -124,11 +332,15 @@ export function createLicensingService({ store, secrets }) {
         typ: "offline_license",
         jti,
         hardware_id: cleanHw,
-        device_uid: deviceUid,
-        plan_type: planCode,
+        device_uid: normUid,
+        deployment_mode: effMode,
+        hardware_binding: effBinding,
+        portable: isPortable,
+        non_commercial: isNonComm,
+        plan_type: effectivePlan,
         is_lifetime: isLife,
-        channel_limit: Number(entitlements.vms_channels || 32),
-        entitlements,
+        channel_limit: Number(mergedEnt.vms_channels || 32),
+        entitlements: mergedEnt,
         license_expires_at: expStr,
       },
       secrets.license.privateKeyPem
@@ -137,11 +349,13 @@ export function createLicensingService({ store, secrets }) {
     const keyRec = {
       id: crypto.randomUUID(),
       jti,
-      org_id: orgId || actor.org_id,
-      device_uid: deviceUid,
+      org_id: orgId || matchedDev?.org_id || actor.org_id,
+      device_uid: normUid,
       hardware_id: cleanHw,
-      plan_code: planCode,
-      entitlements_json: entitlements,
+      plan_code: effectivePlan,
+      deployment_mode: effMode,
+      hardware_binding: effBinding,
+      entitlements_json: mergedEnt,
       expires_at: expStr,
       status: "active",
       key_preview: `${formattedKey.slice(0, 24)}...${formattedKey.slice(-10)}`,
@@ -150,8 +364,138 @@ export function createLicensingService({ store, secrets }) {
     };
     store.state.offline_keys.push(keyRec);
     store.markDirty("offline_keys");
-    appendAuditEntry(store, { orgId: keyRec.org_id, actorUserId: actor.id, actorEmail: actor.email, actorIp: ip, action: "offline_key_issue", targetRef: jti, outcome: "success" });
+    appendAuditEntry(store, { orgId: keyRec.org_id, actorUserId: actor.id, actorEmail: actor.email, actorIp: ip, action: "offline_key_issue", targetRef: jti, outcome: "success", details: { deploymentMode: effMode, hardwareBinding: effBinding } });
     return { status: 201, data: { ok: true, key: keyRec, offlineKey: formattedKey } };
+  }
+
+  function provisionHardwareNvr(actor, {
+    orgId = "",
+    deviceUid = "",
+    hardwareId = "",
+    channels = 8,
+    siteName = "",
+  } = {}, ip = "") {
+    if (!["super_admin", "partner_admin"].includes(actor.role)) {
+      return { status: 403, error: "Admin or Partner role required to provision factory NVR hardware." };
+    }
+    const cleanHw = String(hardwareId || "").trim();
+    if (cleanHw.length < 16) {
+      return { status: 400, error: "Valid factory Hardware Machine ID (>=16 hex chars) is mandatory for non-commercial NVR boxes." };
+    }
+    const ch = Math.max(1, Math.min(256, Number.parseInt(channels, 10) || 8));
+    const normUid = String(deviceUid || `VGL-NVR-${crypto.createHash("sha256").update(cleanHw).digest("hex").slice(0, 8)}`).trim().toUpperCase();
+    const targetOrg = orgId || actor.org_id;
+    if (!store.assertRecordScope({ org_id: targetOrg }, actor)) {
+      return { status: 403, error: "Cross-tenant factory provisioning denied." };
+    }
+
+    let dev = store.state.devices.find((d) => d.device_uid === normUid)
+      || store.state.devices.find((d) => d.hardware_id && d.hardware_id === cleanHw && d.device_category === "nvr");
+    if (dev && dev.hardware_id && dev.hardware_id !== cleanHw) {
+      return { status: 409, error: `Device UID ${normUid} is already bound to a different factory Hardware ID.` };
+    }
+    if (!dev) {
+      dev = {
+        id: crypto.randomUUID(),
+        org_id: targetOrg,
+        site_id: null,
+        parent_device_id: null,
+        device_uid: normUid,
+        hardware_id: cleanHw,
+        device_category: "nvr",
+        protocol: "isup5",
+        firmware_version: "5.0.2",
+        uplink_mode: "p2p",
+        stream_enc_hash: "",
+        isup_key_hash: "",
+        online: false,
+        lan_ip: "",
+        vpn_ip: "",
+        web_port: 3443,
+        last_heartbeat_at: null,
+        telemetry_json: {
+          claim_status: "unclaimed",
+          site_name: String(siteName || `Vigil NVR-${ch}CH (${normUid})`).slice(0, 120),
+          deployment_mode: "non_commercial_hardware",
+          hardware_binding: "hardware_locked",
+          non_commercial: true,
+          hardware_model: `VGL-NVR-${ch}CH`,
+          hardware_channels: ch,
+        },
+        created_at: new Date().toISOString(),
+      };
+      store.state.devices.push(dev);
+    } else {
+      dev.hardware_id = cleanHw;
+      dev.telemetry_json = {
+        ...(dev.telemetry_json || {}),
+        ...(siteName ? { site_name: String(siteName).slice(0, 120) } : {}),
+        deployment_mode: "non_commercial_hardware",
+        hardware_binding: "hardware_locked",
+        non_commercial: true,
+        hardware_model: `VGL-NVR-${ch}CH`,
+        hardware_channels: ch,
+      };
+    }
+    store.markDirty("devices");
+
+    const granted = grantOrUpdateLicense(actor, {
+      orgId: dev.org_id,
+      deviceId: dev.id,
+      deviceUid: dev.device_uid,
+      hardwareId: cleanHw,
+      planCode: "lifetime",
+      deploymentMode: "non_commercial_hardware",
+      hardwareBinding: "hardware_locked",
+      entitlements: {
+        vms_channels: ch,
+        acs_doors: 4,
+        vdp_stations: 2,
+        attendance_terminals: 2,
+        deployment_mode: "non_commercial_hardware",
+        hardware_binding: "hardware_locked",
+        non_commercial: true,
+      },
+      status: "active",
+    }, ip);
+    if (granted.status !== 200) return granted;
+
+    const factoryOff = issueOfflineKey(actor, {
+      orgId: dev.org_id,
+      deviceUid: dev.device_uid,
+      hardwareId: cleanHw,
+      planCode: "lifetime",
+      deploymentMode: "non_commercial_hardware",
+      hardwareBinding: "hardware_locked",
+      portable: false,
+      entitlements: { vms_channels: ch, acs_doors: 4, vdp_stations: 2, attendance_terminals: 2 },
+      prefix: "VGL1",
+    }, ip);
+    if (factoryOff.status !== 201) return factoryOff;
+
+    appendAuditEntry(store, {
+      orgId: dev.org_id,
+      actorUserId: actor.id,
+      actorEmail: actor.email,
+      actorIp: ip,
+      action: "factory_hardware_nvr_provision",
+      targetRef: `${dev.device_uid}:${ch}CH`,
+      outcome: "success",
+      details: { hardwareId: cleanHw, channels: ch },
+    });
+
+    return {
+      status: 201,
+      data: {
+        ok: true,
+        device: dev,
+        license: granted.data.license,
+        license_jwt: granted.data.license_jwt,
+        factoryKey: factoryOff.data.offlineKey,
+        keyRecord: factoryOff.data.key,
+        publicKeyPem: secrets.license.publicKeyPem,
+      },
+    };
   }
 
   function verifyLicenseToken(token) {
@@ -159,38 +503,244 @@ export function createLicensingService({ store, secrets }) {
     return verifyRs256Jwt(clean, secrets.license.publicKeyPem);
   }
 
-  function publishOtaRelease(actor, { component = "nvr", version, commit, sha256, downloadUrl, notes = "" }, ip = "") {
-    if (actor.role !== "super_admin") {
-      return { status: 403, error: "Only platform super_admin can publish signed OTA releases." };
-    }
-    if (!version || !sha256 || !downloadUrl || !/^https:\/\//i.test(downloadUrl)) {
-      return { status: 400, error: "version, sha256, and HTTPS downloadUrl are required." };
-    }
-    const manifestCanonical = JSON.stringify({ component, version, commit: commit || "", sha256, downloadUrl });
+  function persistOtaRelease({
+    component = "nvr",
+    channel = "all",
+    version,
+    commit = "",
+    branch = "main",
+    sha256,
+    fileName = "",
+    downloadUrl,
+    bundleSignature = "",
+    targetDeviceUids = [],
+    notes = "",
+    actorId = null,
+    actorEmail = "ci-ota",
+    ip = "",
+  }) {
+    const cleanTargets = Array.isArray(targetDeviceUids)
+      ? [...new Set(targetDeviceUids.map((u) => String(u || "").trim().toUpperCase()).filter(Boolean))]
+      : [];
+    const effectiveCommit = String(commit || version || "").trim();
+    const manifestCanonical = JSON.stringify({ component, version, commit: effectiveCommit, sha256, downloadUrl });
     const edSignature = signEd25519Data(manifestCanonical, secrets.ota.privateKeyPem);
     const release = {
       id: crypto.randomUUID(),
       component,
+      channel: String(channel || "all").trim().toLowerCase() || "all",
       version,
-      commit: commit || "",
+      commit: effectiveCommit,
+      branch: String(branch || "main").trim() || "main",
       sha256,
+      file_name: String(fileName || "").trim(),
       download_url: downloadUrl,
       signature: edSignature,
+      bundle_signature: String(bundleSignature || "").trim(),
+      target_device_uids: cleanTargets,
       notes,
-      published_by: actor.id,
+      published_by: actorId,
       created_at: new Date().toISOString(),
     };
     store.state.ota_releases.unshift(release);
     store.markDirty("ota_releases");
-    appendAuditEntry(store, { actorUserId: actor.id, actorEmail: actor.email, actorIp: ip, action: "ota_publish", targetRef: `${component}:${version}`, outcome: "success" });
+    appendAuditEntry(store, {
+      actorUserId: actorId,
+      actorEmail,
+      actorIp: ip,
+      action: "ota_publish",
+      targetRef: `${component}:${version}`,
+      outcome: "success",
+      details: { channel: release.channel, targetDeviceUids: cleanTargets },
+    });
     return { status: 201, data: { ok: true, release, otaPublicKeyPem: secrets.ota.publicKeyPem } };
+  }
+
+  function publishOtaRelease(actor, {
+    component = "nvr",
+    channel = "",
+    version,
+    commit = "",
+    branch = "main",
+    sha256,
+    downloadUrl,
+    targetDeviceUids = [],
+    notes = "",
+  }, ip = "") {
+    if (actor.role !== "super_admin") {
+      return { status: 403, error: "Only platform super_admin can publish signed OTA releases." };
+    }
+    if (!version || !sha256 || !downloadUrl || !/^(https:\/\/|\/api\/v1\/ota\/download\/)/i.test(downloadUrl)) {
+      return { status: 400, error: "version, sha256, and HTTPS downloadUrl are required." };
+    }
+    const inferredChan = channel || (component.includes("windows") ? "windows" : component.includes("linux") ? "linux" : "all");
+    return persistOtaRelease({
+      component,
+      channel: inferredChan,
+      version,
+      commit,
+      branch,
+      sha256,
+      downloadUrl,
+      targetDeviceUids,
+      notes,
+      actorId: actor.id,
+      actorEmail: actor.email,
+      ip,
+    });
+  }
+
+  function recordUploadedOtaBundle({
+    channel = "linux",
+    component = "",
+    version = "",
+    commit = "",
+    branch = "main",
+    message = "",
+    ciSignature = "",
+    bundleSignature = "",
+    targetDeviceUids = [],
+    sha256,
+    fileName = "",
+    downloadUrl,
+    actorId = null,
+    actorEmail = "ci-ota",
+    ip = "",
+  }) {
+    const cleanChan = String(channel || "linux").trim().toLowerCase() || "linux";
+    const resolvedComp = String(component || (cleanChan === "all" ? "nvr" : `nvr-${cleanChan}`)).trim();
+    const resolvedVer = String(version || (commit ? `git-${String(commit).slice(0, 12)}` : new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-"))).trim();
+    const notesParts = [];
+    if (message) notesParts.push(String(message));
+    notesParts.push(`channel=${cleanChan}`);
+    if (branch) notesParts.push(`branch=${branch}`);
+    return persistOtaRelease({
+      component: resolvedComp,
+      channel: cleanChan,
+      version: resolvedVer,
+      commit: String(commit || resolvedVer).trim(),
+      branch,
+      sha256,
+      fileName,
+      downloadUrl,
+      bundleSignature: ciSignature || bundleSignature,
+      targetDeviceUids,
+      notes: notesParts.join(" | "),
+      actorId,
+      actorEmail,
+      ip,
+    });
+  }
+
+  function resolveOtaReleaseForNvr({ deviceUid = "", channel = "linux", releaseId = "" } = {}) {
+    const cleanId = String(releaseId || "").trim();
+    if (cleanId) {
+      return store.state.ota_releases.find((r) => r.id === cleanId) || null;
+    }
+    const normUid = String(deviceUid || "").trim().toUpperCase();
+    const normChan = String(channel || "linux").trim().toLowerCase() || "linux";
+    const matchesChannel = (r) => {
+      if (String(r.component || "").toLowerCase() === "mobile") return false;
+      const rc = String(r.channel || "").toLowerCase();
+      if (rc === "all" || rc === normChan) return true;
+      const comp = String(r.component || "").toLowerCase();
+      return comp === "nvr" || comp === `nvr-${normChan}`;
+    };
+
+    if (normUid) {
+      const dev = store.state.devices.find((d) => d.device_uid === normUid);
+      const pinnedId = dev?.telemetry_json?.target_ota_release_id;
+      if (pinnedId) {
+        const pinned = store.state.ota_releases.find((r) => r.id === pinnedId);
+        if (pinned) return pinned;
+      }
+      const targeted = store.state.ota_releases.find(
+        (r) => Array.isArray(r.target_device_uids) && r.target_device_uids.includes(normUid) && matchesChannel(r)
+      );
+      if (targeted) return targeted;
+    }
+
+    return store.state.ota_releases.find(
+      (r) => (!Array.isArray(r.target_device_uids) || r.target_device_uids.length === 0) && matchesChannel(r)
+    ) || null;
+  }
+
+  function pinOtaReleaseToDevices(actor, { releaseId = "", deviceUids = [], clear = false } = {}, ip = "") {
+    if (!["super_admin", "partner_admin"].includes(actor.role)) {
+      return { status: 403, error: "Admin or Partner role required to target OTA releases." };
+    }
+    let rel = null;
+    if (!clear) {
+      rel = store.state.ota_releases.find((r) => r.id === releaseId);
+      if (!rel) return { status: 404, error: "OTA release not found." };
+    }
+    const reqUids = Array.isArray(deviceUids) ? deviceUids.map((u) => String(u || "").trim().toUpperCase()).filter(Boolean) : [];
+    const matched = [];
+    for (const uid of reqUids) {
+      const dev = store.state.devices.find((d) => d.device_uid === uid && store.assertRecordScope(d, actor));
+      if (!dev) continue;
+      dev.telemetry_json = {
+        ...(dev.telemetry_json || {}),
+        target_ota_release_id: clear ? "" : rel.id,
+        target_ota_pinned_at: clear ? "" : new Date().toISOString(),
+      };
+      matched.push(dev);
+    }
+    if (!matched.length) {
+      return { status: 404, error: "No authorized NVR devices matched." };
+    }
+    store.markDirty("devices");
+    appendAuditEntry(store, {
+      orgId: actor.org_id,
+      actorUserId: actor.id,
+      actorEmail: actor.email,
+      actorIp: ip,
+      action: clear ? "ota_pin_clear" : "ota_pin_devices",
+      targetRef: clear ? reqUids.join(",") : `${rel.version} -> ${matched.map((d) => d.device_uid).join(",")}`,
+      outcome: "success",
+    });
+    return { status: 200, data: { ok: true, release: rel, devicesUpdated: matched.map((d) => d.device_uid) } };
+  }
+
+  function setLicenseStatus(actor, licenseId, { status = "active" } = {}, ip = "") {
+    if (!["super_admin", "partner_admin"].includes(actor.role)) {
+      return { status: 403, error: "Admin/Partner role required to update license status." };
+    }
+    const cleanStatus = String(status || "").trim().toLowerCase();
+    if (!["active", "suspended", "revoked"].includes(cleanStatus)) {
+      return { status: 400, error: "Invalid status. Use 'active', 'suspended', or 'revoked'." };
+    }
+    const lic = store.state.licenses.find((l) => l.id === licenseId && store.assertRecordScope(l, actor));
+    if (!lic) return { status: 404, error: "License not found in authorized scope." };
+    lic.status = cleanStatus;
+    store.markDirty("licenses");
+    const dev = store.state.devices.find((d) => d.id === lic.device_id);
+    const org = dev ? store.state.organizations.find((o) => o.id === dev.org_id) : null;
+    appendAuditEntry(store, {
+      orgId: lic.org_id,
+      actorUserId: actor.id,
+      actorEmail: actor.email,
+      actorIp: ip,
+      action: "license_status_change",
+      targetRef: dev?.device_uid || lic.id,
+      outcome: "success",
+      details: { status: cleanStatus },
+    });
+    const jwt = dev ? issueOnlineLicenseJwt(dev, org?.name || "") : "";
+    return { status: 200, data: { ok: true, license: lic, ...(jwt ? { license_jwt: jwt } : {}) } };
   }
 
   return {
     issueOnlineLicenseJwt,
     grantOrUpdateLicense,
+    setLicenseStatus,
+    grantLicenseFromPaidOrder,
     issueOfflineKey,
+    provisionHardwareNvr,
     verifyLicenseToken,
     publishOtaRelease,
+    recordUploadedOtaBundle,
+    resolveOtaReleaseForNvr,
+    pinOtaReleaseToDevices,
   };
 }

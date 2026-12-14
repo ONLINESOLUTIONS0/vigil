@@ -204,16 +204,21 @@ CREATE TABLE IF NOT EXISTS offline_keys (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS ota_releases (
-    id              CHAR(36) PRIMARY KEY,
-    component       VARCHAR(32) NOT NULL,
-    version         VARCHAR(48) NOT NULL,
-    commit_hash     VARCHAR(48) NOT NULL DEFAULT '',
-    sha256          CHAR(64) NOT NULL,
-    download_url    VARCHAR(512) NOT NULL,
-    signature       TEXT NOT NULL,
-    notes           TEXT NULL,
-    published_by    CHAR(36) NULL,
-    created_at      DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    id                 CHAR(36) PRIMARY KEY,
+    component          VARCHAR(32) NOT NULL,
+    channel            VARCHAR(32) NOT NULL DEFAULT 'all',
+    version            VARCHAR(48) NOT NULL,
+    commit_hash        VARCHAR(48) NOT NULL DEFAULT '',
+    branch             VARCHAR(64) NOT NULL DEFAULT 'main',
+    sha256             CHAR(64) NOT NULL,
+    file_name          VARCHAR(255) NOT NULL DEFAULT '',
+    download_url       VARCHAR(512) NOT NULL,
+    signature          TEXT NOT NULL,
+    bundle_signature   TEXT NULL,
+    target_device_uids JSON NULL,
+    notes              TEXT NULL,
+    published_by       CHAR(36) NULL,
+    created_at         DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
     INDEX idx_ota_comp (component, created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -386,4 +391,123 @@ CREATE TABLE IF NOT EXISTS audit_logs (
     entry_hash      CHAR(64) NOT NULL UNIQUE,
     created_at      DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
     INDEX idx_audit_org_time (org_id, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 8. SELF-SERVICE LICENSE PLANS, BILLING ORDERS & PORTAL SETTINGS
+CREATE TABLE IF NOT EXISTS license_plans (
+    id                    CHAR(36) PRIMARY KEY,
+    org_id                CHAR(36) NOT NULL,
+    plan_code             VARCHAR(32) NOT NULL UNIQUE,
+    name                  VARCHAR(120) NOT NULL,
+    description           TEXT NULL,
+    duration_days         INT NOT NULL DEFAULT 365,
+    is_lifetime           TINYINT(1) NOT NULL DEFAULT 0,
+    vms_channels          INT NOT NULL DEFAULT 32,
+    acs_doors             INT NOT NULL DEFAULT 4,
+    vdp_stations          INT NOT NULL DEFAULT 2,
+    attendance_terminals  INT NOT NULL DEFAULT 2,
+    currency              VARCHAR(8) NOT NULL DEFAULT 'INR',
+    price_minor           INT NOT NULL DEFAULT 0,
+    pricing_model         VARCHAR(24) NOT NULL DEFAULT 'fixed',
+    include_base_fee      TINYINT(1) NOT NULL DEFAULT 1,
+    rate_multiplier_pct   INT NOT NULL DEFAULT 100,
+    features_json         JSON NOT NULL,
+    badge                 VARCHAR(48) NOT NULL DEFAULT '',
+    sort_order            INT NOT NULL DEFAULT 10,
+    active                TINYINT(1) NOT NULL DEFAULT 1,
+    created_at            DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    updated_at            DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    INDEX idx_plan_active (active, sort_order)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS channel_slabs (
+    id                    CHAR(36) PRIMARY KEY,
+    org_id                CHAR(36) NOT NULL,
+    label                 VARCHAR(120) NOT NULL,
+    min_channels          INT NOT NULL DEFAULT 1,
+    max_channels          INT NOT NULL DEFAULT 8,
+    per_channel_minor     INT NOT NULL DEFAULT 0,
+    flat_slab_minor       INT NOT NULL DEFAULT 0,
+    currency              VARCHAR(8) NOT NULL DEFAULT 'INR',
+    sort_order            INT NOT NULL DEFAULT 10,
+    active                TINYINT(1) NOT NULL DEFAULT 1,
+    created_at            DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    updated_at            DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    INDEX idx_slab_range (active, min_channels, max_channels)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS customer_registrations (
+    id                    CHAR(36) PRIMARY KEY,
+    org_id                CHAR(36) NOT NULL,
+    device_id             CHAR(36) NULL,
+    device_uid            VARCHAR(64) NOT NULL DEFAULT '',
+    hardware_id           VARCHAR(128) NOT NULL DEFAULT '',
+    full_name             VARCHAR(160) NOT NULL,
+    company_name          VARCHAR(160) NOT NULL DEFAULT '',
+    email                 VARCHAR(190) NOT NULL,
+    phone                 VARCHAR(32) NOT NULL DEFAULT '',
+    city                  VARCHAR(120) NOT NULL DEFAULT '',
+    site_address          VARCHAR(300) NOT NULL DEFAULT '',
+    tax_id                VARCHAR(64) NOT NULL DEFAULT '',
+    system_type           VARCHAR(48) NOT NULL DEFAULT 'ivms',
+    camera_count          INT NOT NULL DEFAULT 8,
+    plan_id               CHAR(36) NULL,
+    plan_code             VARCHAR(32) NOT NULL DEFAULT '',
+    plan_name             VARCHAR(120) NOT NULL DEFAULT '',
+    quoted_amount_minor   INT NOT NULL DEFAULT 0,
+    currency              VARCHAR(8) NOT NULL DEFAULT 'INR',
+    status                VARCHAR(24) NOT NULL DEFAULT 'registered',
+    order_id              CHAR(36) NULL,
+    notes                 TEXT NULL,
+    created_at            DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    updated_at            DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    INDEX idx_custreg_dev (device_uid, email)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS billing_orders (
+    id                    CHAR(36) PRIMARY KEY,
+    order_number          VARCHAR(48) NOT NULL UNIQUE,
+    org_id                CHAR(36) NOT NULL,
+    device_id             CHAR(36) NULL,
+    device_uid            VARCHAR(64) NOT NULL,
+    hardware_id           VARCHAR(128) NOT NULL DEFAULT '',
+    registration_id       CHAR(36) NULL,
+    plan_id               CHAR(36) NULL,
+    plan_code             VARCHAR(32) NOT NULL,
+    plan_name             VARCHAR(120) NOT NULL,
+    duration_days         INT NOT NULL DEFAULT 365,
+    is_lifetime           TINYINT(1) NOT NULL DEFAULT 0,
+    channel_count         INT NOT NULL DEFAULT 32,
+    base_installation_minor INT NOT NULL DEFAULT 0,
+    channel_charge_minor  INT NOT NULL DEFAULT 0,
+    subtotal_minor        INT NOT NULL DEFAULT 0,
+    tax_rate_pct          DECIMAL(5,2) NOT NULL DEFAULT 0,
+    tax_label             VARCHAR(32) NOT NULL DEFAULT 'GST',
+    tax_minor             INT NOT NULL DEFAULT 0,
+    slab_breakdown_json   JSON NULL,
+    entitlements_json     JSON NOT NULL,
+    currency              VARCHAR(8) NOT NULL DEFAULT 'INR',
+    amount_minor          INT NOT NULL DEFAULT 0,
+    gateway               VARCHAR(24) NOT NULL DEFAULT 'razorpay',
+    gateway_order_id      VARCHAR(128) NOT NULL DEFAULT '',
+    gateway_payment_id    VARCHAR(128) NOT NULL DEFAULT '',
+    gateway_session_id    VARCHAR(128) NOT NULL DEFAULT '',
+    customer_name         VARCHAR(160) NOT NULL DEFAULT '',
+    customer_email        VARCHAR(190) NOT NULL DEFAULT '',
+    customer_phone        VARCHAR(32) NOT NULL DEFAULT '',
+    company_name          VARCHAR(160) NOT NULL DEFAULT '',
+    tax_id                VARCHAR(64) NOT NULL DEFAULT '',
+    status                VARCHAR(24) NOT NULL DEFAULT 'created',
+    license_expires_at    VARCHAR(32) NOT NULL DEFAULT '',
+    paid_at               DATETIME(3) NULL,
+    created_at            DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    updated_at            DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    INDEX idx_order_dev (device_uid, status),
+    INDEX idx_order_gw (gateway_order_id, gateway_session_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS portal_kv_settings (
+    setting_key           VARCHAR(64) PRIMARY KEY,
+    value_json            JSON NOT NULL,
+    updated_at            DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

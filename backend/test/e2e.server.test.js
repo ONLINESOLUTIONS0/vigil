@@ -11,6 +11,7 @@ import tls from "node:tls";
 import test from "node:test";
 import { createVigilPortalApp } from "../src/server.js";
 import { hmacSha256Base64, sha256Hex } from "../src/security/crypto-vault.js";
+import { generateTotpCode } from "../src/security/totp.js";
 
 function reqRaw(urlStr, { method = "GET", headers = {}, body = null } = {}) {
   return new Promise((resolve, reject) => {
@@ -26,7 +27,7 @@ function reqRaw(urlStr, { method = "GET", headers = {}, body = null } = {}) {
     };
     let payload = null;
     if (body !== null && body !== undefined) {
-      payload = typeof body === "string" ? body : JSON.stringify(body);
+      payload = Buffer.isBuffer(body) ? body : typeof body === "string" ? body : JSON.stringify(body);
       if (!opts.headers["Content-Type"]) opts.headers["Content-Type"] = "application/json";
       opts.headers["Content-Length"] = Buffer.byteLength(payload);
     }
@@ -34,10 +35,11 @@ function reqRaw(urlStr, { method = "GET", headers = {}, body = null } = {}) {
       const chunks = [];
       res.on("data", (c) => chunks.push(c));
       res.on("end", () => {
-        const text = Buffer.concat(chunks).toString("utf8");
+        const rawBuf = Buffer.concat(chunks);
+        const text = rawBuf.toString("utf8");
         let json = null;
         try { json = JSON.parse(text); } catch {}
-        resolve({ status: res.statusCode, headers: res.headers, text, json });
+        resolve({ status: res.statusCode, headers: res.headers, text, json, rawBuf });
       });
     });
     req.on("error", reject);
@@ -80,6 +82,8 @@ test("Full E2E: HTTP/HTTPS + Auth + Legacy NVR + ISUP 5.0 TLS + STUN/WS P2P + VD
     const uiRes = await reqRaw(`${httpsBase}/`);
     assert.equal(uiRes.status, 200);
     assert.match(uiRes.headers["content-security-policy"] || "", /script-src 'self'/);
+    assert.doesNotMatch(uiRes.text, /HR Payroll|Export Payroll/i);
+    assert.match(uiRes.text, /Unified Device Hub/);
     const health = await reqRaw(`${httpsBase}/api/v1/health`);
     assert.equal(health.status, 200);
     assert.equal(health.json.ok, true);
@@ -422,6 +426,103 @@ test("Full E2E: HTTP/HTTPS + Auth + Legacy NVR + ISUP 5.0 TLS + STUN/WS P2P + VD
       const cpRes = await reqRaw(`${httpsBase}/api/public/company-profile`);
       assert.equal(cpRes.status, 200);
       assert.ok(cpRes.json.profile.company_name);
+
+      // Self-service landing & registration page (/register & /activate) + channel-slab quote + checkout + /api/nvr/sync-license
+      const actUi = await reqRaw(`${httpsBase}/register?device_uid=VGL-AUTO-01&channels=7`);
+      assert.equal(actUi.status, 200);
+      assert.match(actUi.text, /Customer &amp; Site Registration/);
+
+      const bootBill = await reqRaw(`${httpsBase}/api/public/billing/bootstrap?device_uid=VGL-AUTO-01&channels=7`);
+      assert.equal(bootBill.status, 200);
+      assert.ok(Array.isArray(bootBill.json.plans) && bootBill.json.plans.length >= 1);
+      assert.ok(Array.isArray(bootBill.json.slabs) && bootBill.json.slabs.length >= 4);
+      const chosenPlan = bootBill.json.plans.find((p) => p.plan_code === "ivms_onetime") || bootBill.json.plans[0];
+
+      const quoteRes = await reqRaw(`${httpsBase}/api/public/billing/quote?plan_id=${encodeURIComponent(chosenPlan.id)}&channels=7`);
+      assert.equal(quoteRes.status, 200);
+      assert.equal(quoteRes.json.quote.effectiveChannels, 7);
+
+      const regOut = await reqRaw(`${httpsBase}/api/public/billing/register`, {
+        method: "POST",
+        body: {
+          fullName: "Self Service Test",
+          companyName: "Acme Security",
+          phone: "+919800011223",
+          email: "buyer@acme.test",
+          city: "Delhi",
+          systemType: "ivms",
+          cameraCount: 7,
+          deviceUid: "VGL-AUTO-01",
+          planId: chosenPlan.id,
+        },
+      });
+      assert.equal(regOut.status, 201);
+      assert.equal(regOut.json.registration.camera_count, 7);
+
+      const chkOut = await reqRaw(`${httpsBase}/api/public/billing/checkout`, {
+        method: "POST",
+        body: {
+          registrationId: regOut.json.registration.id,
+          planId: chosenPlan.id,
+          channelCount: 7,
+          deviceUid: "VGL-AUTO-01",
+          customerName: "Self Service Test",
+          companyName: "Acme Security",
+          phone: "+919800011223",
+          email: "buyer@acme.test",
+        },
+      });
+      assert.equal(chkOut.status, 201);
+      assert.equal(chkOut.json.gateway, "sandbox");
+      assert.equal(chkOut.json.channelCount, 7);
+
+      const verOut = await reqRaw(`${httpsBase}/api/public/billing/verify`, {
+        method: "POST",
+        body: { orderId: chkOut.json.orderId, sandboxToken: chkOut.json.sandboxToken },
+      });
+      assert.equal(verOut.status, 200);
+      assert.equal(verOut.json.paid, true);
+      assert.equal(verOut.json.channelCount, 7);
+
+      const syncLic = await reqRaw(`${httpsBase}/api/nvr/sync-license`, {
+        method: "POST",
+        body: { device_uid: "VGL-AUTO-01" },
+      });
+      assert.equal(syncLic.status, 200);
+      assert.equal(syncLic.json.has_license, true);
+      assert.equal(syncLic.json.license_status, "active");
+      assert.equal(syncLic.json.channel_limit, 7);
+      assert.ok(syncLic.json.license_jwt);
+
+      // Remote device command dispatch, sites & device details via Vigil Portal control API
+      const siteCreate = await reqRaw(`${httpsBase}/api/v1/sites`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${mobTok}` },
+        body: { name: "HQ Tower", timezone: "Asia/Kolkata" },
+      });
+      assert.equal(siteCreate.status, 201);
+
+      const siteAssign = await reqRaw(`${httpsBase}/api/v1/devices/assign-site`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${mobTok}` },
+        body: { deviceUid: "VGL-AUTO-01", siteId: siteCreate.json.site.id },
+      });
+      assert.equal(siteAssign.status, 200);
+
+      const cmdRes = await reqRaw(`${httpsBase}/api/v1/devices/command`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${mobTok}` },
+        body: { deviceUid: "VGL-AUTO-01", commandType: "sync_license" },
+      });
+      assert.equal(cmdRes.status, 201);
+      assert.equal(cmdRes.json.command.command_type, "sync_license");
+
+      const detRes = await reqRaw(`${httpsBase}/api/v1/devices/VGL-AUTO-01/details`, {
+        headers: { Authorization: `Bearer ${mobTok}` },
+      });
+      assert.equal(detRes.status, 200);
+      assert.equal(detRes.json.device.site_name, "HQ Tower");
+      assert.ok(detRes.json.commands.length >= 1);
     } finally {
       uplinkSock.destroy();
     }
@@ -431,6 +532,485 @@ test("Full E2E: HTTP/HTTPS + Auth + Legacy NVR + ISUP 5.0 TLS + STUN/WS P2P + VD
     await app.stop();
     if (origBootstrap === undefined) delete process.env.VIGIL_AUTO_BOOTSTRAP;
     else process.env.VIGIL_AUTO_BOOTSTRAP = origBootstrap;
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("End-to-end SMTP test email, Upgrade Delta + GST quote, CI OTA upload/download, Orgs/Grants & Linkage UI", async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "vigil-e2e-v2-"));
+  const origBootstrap = process.env.VIGIL_AUTO_BOOTSTRAP;
+  const origOtaKey = process.env.VIGIL_OTA_DEPLOY_KEY;
+  process.env.VIGIL_AUTO_BOOTSTRAP = "1";
+  process.env.VIGIL_OTA_DEPLOY_KEY = "ota-test-deploy-key-2026";
+
+  const sentMail = [];
+  const app = await createVigilPortalApp({
+    dataDir,
+    httpPort: 0,
+    httpsPort: 0,
+    isupCmsPort: 0,
+    isupAmsPort: 0,
+    stunPort: 0,
+    sipPort: 0,
+    enableGateways: false,
+    mailerTransportHook: async (opts) => {
+      sentMail.push(opts);
+      return { messageId: `<e2e-${sentMail.length}@vigil.local>` };
+    },
+  });
+
+  try {
+    const ports = await app.start();
+    const httpsBase = `https://127.0.0.1:${ports.httpsPort}`;
+
+    const initPw = fs.readFileSync(path.join(dataDir, ".initial-superadmin-password"), "utf8").trim();
+    const initLogin = await reqRaw(`${httpsBase}/api/v1/auth/login`, {
+      method: "POST",
+      body: { email: "admin@vigil-portal.local", password: initPw },
+    });
+    const initCookie = cookiePairFrom(initLogin.headers["set-cookie"]);
+    const strongPw = "Vgl!E2eAdm1n#2026";
+    const rotRes = await reqRaw(`${httpsBase}/api/v1/auth/change-password`, {
+      method: "POST",
+      headers: { Cookie: initCookie, Origin: httpsBase },
+      body: { currentPassword: initPw, newPassword: strongPw },
+    });
+    assert.equal(rotRes.status, 200);
+
+    const login = await reqRaw(`${httpsBase}/api/v1/auth/login`, {
+      method: "POST",
+      body: { email: "admin@vigil-portal.local", password: strongPw },
+    });
+    const bearer = login.json.accessToken;
+    const authHdr = { Authorization: `Bearer ${bearer}` };
+
+    // 1. Configure SMTP & 18% GST and verify /api/v1/billing/test-email
+    const cfgRes = await reqRaw(`${httpsBase}/api/v1/billing/config`, {
+      method: "PUT",
+      headers: authHdr,
+      body: {
+        gatewayProvider: "sandbox",
+        taxLabel: "GST",
+        taxRatePct: 18,
+        taxInclusive: false,
+        smtpHost: "smtp.example.com",
+        smtpPort: 587,
+        smtpSecure: "starttls",
+        smtpUser: "alerts@vigil.local",
+        smtpPass: "SmtpPass#1234",
+        smtpFromEmail: "noreply@vigil.local",
+        smtpFromName: "Vigil Portal Alerts",
+      },
+    });
+    assert.equal(cfgRes.status, 200);
+    assert.equal(cfgRes.json.config.smtpConfigured, true);
+
+    const testMailRes = await reqRaw(`${httpsBase}/api/v1/billing/test-email`, {
+      method: "POST",
+      headers: authHdr,
+      body: { to: "ops@customer.in" },
+    });
+    assert.equal(testMailRes.status, 200);
+    assert.equal(sentMail.length, 1);
+    assert.equal(sentMail[0].to, "ops@customer.in");
+
+    // 2. GitHub CI OTA binary upload & authenticated download + traversal block
+    const unauthOta = await reqRaw(`${httpsBase}/api/v1/ota/upload?channel=linux&commit=abc12345`, {
+      method: "POST",
+      headers: { "Content-Type": "application/gzip", "X-Vigil-Ota-Key": "wrong-key" },
+      body: Buffer.from("bad"),
+    });
+    assert.equal(unauthOta.status, 401);
+
+    const fakeBundle = Buffer.from("mock-tar-gz-nvr-bundle-bytes");
+    const upOta = await reqRaw(`${httpsBase}/api/v1/ota/upload?channel=linux&commit=deadbeef1234&branch=main&message=release-2.4`, {
+      method: "POST",
+      headers: { "Content-Type": "application/gzip", "X-Vigil-Ota-Key": "ota-test-deploy-key-2026" },
+      body: fakeBundle,
+    });
+    assert.equal(upOta.status, 201);
+    assert.equal(upOta.json.ok, true);
+    assert.equal(upOta.json.release.component, "nvr-linux");
+    assert.ok(upOta.json.release.signature);
+
+    const dlRes = await reqRaw(`${httpsBase}${upOta.json.release.download_url}`, { headers: authHdr });
+    assert.equal(dlRes.status, 200);
+    assert.equal(Buffer.compare(dlRes.rawBuf, fakeBundle), 0);
+
+    const travRes = await reqRaw(`${httpsBase}/api/v1/ota/download/..%2Fsecrets.json`, { headers: authHdr });
+    assert.equal(travRes.status, 400);
+
+    // 3. Upgrade Delta + 18% GST public quote + checkout invoice email
+    const hwId = "ee".repeat(32);
+    const nvrReg = await reqRaw(`${httpsBase}/api/nvr/auto-register`, {
+      method: "POST",
+      body: { device_uid: "VGL-E2E-UPG", hardware_id: hwId, verification_code: "E2EUPG99", site_name: "Depot West" },
+    });
+    assert.equal(nvrReg.status, 200);
+
+    const devsList = await reqRaw(`${httpsBase}/api/v1/devices`, { headers: authHdr });
+    assert.equal(devsList.status, 200);
+    const devObj = devsList.json.devices.find((d) => d.device_uid === "VGL-E2E-UPG");
+    assert.ok(devObj);
+    const devId = devObj.id;
+
+    const grant8 = await reqRaw(`${httpsBase}/api/v1/licenses/grant`, {
+      method: "POST",
+      headers: authHdr,
+      body: { deviceId: devId, deviceUid: "VGL-E2E-UPG", planCode: "lifetime", entitlements: { vms_channels: 8 } },
+    });
+    assert.equal(grant8.status, 200);
+
+    const qRes = await reqRaw(`${httpsBase}/api/public/billing/quote?plan_code=ivms_onetime&channels=16&device_uid=VGL-E2E-UPG`);
+    assert.equal(qRes.status, 200);
+    assert.equal(qRes.json.quote.isUpgrade, true);
+    assert.equal(qRes.json.quote.baseInstallationMinor, 0);
+    assert.equal(qRes.json.quote.taxRatePct, 18);
+    assert.equal(qRes.json.quote.totalMinor, qRes.json.quote.subtotalMinor + qRes.json.quote.taxMinor);
+
+    const chkRes = await reqRaw(`${httpsBase}/api/public/billing/checkout`, {
+      method: "POST",
+      body: {
+        planCode: "ivms_onetime",
+        channelCount: 16,
+        deviceUid: "VGL-E2E-UPG",
+        hardwareId: hwId,
+        fullName: "Arjun Mehta",
+        companyName: "Depot West Logistics",
+        email: "arjun@depotwest.in",
+        phone: "+919820099887",
+        taxId: "27AABCU9603R1ZM",
+      },
+    });
+    assert.equal(chkRes.status, 201);
+    const verRes = await reqRaw(`${httpsBase}/api/public/billing/verify`, {
+      method: "POST",
+      body: { orderId: chkRes.json.orderId, sandboxToken: chkRes.json.sandboxToken },
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(verRes.status, 200);
+    assert.equal(verRes.json.order.tax_minor, qRes.json.quote.taxMinor);
+    assert.equal(sentMail.length, 2);
+    assert.equal(sentMail[1].to, "arjun@depotwest.in");
+    assert.match(sentMail[1].subject, /VGL-E2E-UPG/);
+
+    // 4. Orgs, Partner Grants, Users & Event Linkage Rules + Console HTML markers
+    const pOrg = await reqRaw(`${httpsBase}/api/v1/orgs`, {
+      method: "POST",
+      headers: authHdr,
+      body: { name: "Alpha Integrators", orgType: "partner" },
+    });
+    assert.equal(pOrg.status, 201);
+    const cOrg = await reqRaw(`${httpsBase}/api/v1/orgs`, {
+      method: "POST",
+      headers: authHdr,
+      body: { name: "Beta Logistics", orgType: "customer" },
+    });
+    assert.equal(cOrg.status, 201);
+
+    const cUser = await reqRaw(`${httpsBase}/api/v1/users`, {
+      method: "POST",
+      headers: authHdr,
+      body: {
+        orgId: cOrg.json.org.id,
+        fullName: "Beta Owner",
+        email: "owner@betalogistics.in",
+        password: "Beta#StrongUser2026!",
+        role: "org_owner",
+      },
+    });
+    assert.equal(cUser.status, 201);
+
+    const grantRes = await reqRaw(`${httpsBase}/api/v1/partner-grants`, {
+      method: "POST",
+      headers: authHdr,
+      body: { partnerOrgId: pOrg.json.org.id, scope: "config_read", hours: 4 },
+    });
+    assert.equal(grantRes.status, 201);
+
+    const ruleRes = await reqRaw(`${httpsBase}/api/v1/acs/linkage-rules`, {
+      method: "POST",
+      headers: authHdr,
+      body: {
+        ruleName: "Door Denied PTZ Snap",
+        sourceDeviceId: devId,
+        eventMatch: { event_category: "access", outcome: "denied" },
+        actions: [{ type: "ptz_preset", device_id: devId, preset: "2" }],
+      },
+    });
+    assert.equal(ruleRes.status, 201);
+
+    const uiRes = await reqRaw(`${httpsBase}/`);
+    assert.equal(uiRes.status, 200);
+    assert.match(uiRes.headers["content-security-policy"] || "", /script-src 'self'/);
+    assert.match(uiRes.text, /vigil-logo\.png/);
+    assert.match(uiRes.text, /topology-svg/);
+    assert.match(uiRes.text, /openForgotPwBtn/);
+    assert.match(uiRes.text, /startMfaSetupBtn/);
+    assert.match(uiRes.text, /runMonitorChecksBtn/);
+    assert.match(uiRes.text, /inspectorRenewBtn/);
+    assert.match(uiRes.text, /createLinkageRuleForm/);
+    assert.match(uiRes.text, /publishOtaForm/);
+    assert.match(uiRes.text, /uploadOtaBundleForm/);
+    assert.match(uiRes.text, /otaRolloutCard/);
+    assert.match(uiRes.text, /otaDevicesTable/);
+    assert.match(uiRes.text, /inspectorPushOtaBtn/);
+    assert.match(uiRes.text, /provisionHardwareForm/);
+    assert.match(uiRes.text, /createOrgForm/);
+    assert.match(uiRes.text, /cfgTaxRatePct/);
+    assert.match(uiRes.text, /cfgSmtpHost/);
+
+    // 5. Forgot Password (Email OTP) + TOTP 2FA enrollment + Registration Payment Link + License Status + Manual Monitor Sweep
+    const fpReq = await reqRaw(`${httpsBase}/api/v1/auth/forgot-password`, {
+      method: "POST",
+      body: { email: "owner@betalogistics.in" },
+    });
+    assert.equal(fpReq.status, 200);
+    await new Promise((r) => setTimeout(r, 20));
+    const otpMail = [...sentMail].reverse().find((m) => m.to === "owner@betalogistics.in");
+    assert.ok(otpMail);
+    const otpCodeMatch = otpMail.text.match(/\b(\d{6})\b/);
+    assert.ok(otpCodeMatch);
+
+    const fpReset = await reqRaw(`${httpsBase}/api/v1/auth/reset-password`, {
+      method: "POST",
+      body: { email: "owner@betalogistics.in", otp: otpCodeMatch[1], newPassword: "Beta#ResetPass2026!" },
+    });
+    assert.equal(fpReset.status, 200);
+
+    const ownerLogin = await reqRaw(`${httpsBase}/api/v1/auth/login`, {
+      method: "POST",
+      body: { email: "owner@betalogistics.in", password: "Beta#ResetPass2026!" },
+    });
+    assert.equal(ownerLogin.status, 200);
+    const ownerAuthHdr = { Authorization: `Bearer ${ownerLogin.json.accessToken}` };
+
+    // Enroll TOTP 2FA for Beta Owner and confirm next login demands MFA TOTP
+    const mfaInit = await reqRaw(`${httpsBase}/api/v1/auth/mfa/setup`, { method: "POST", headers: ownerAuthHdr, body: {} });
+    assert.equal(mfaInit.status, 200);
+    const validTotp = generateTotpCode(mfaInit.json.secret, Math.floor(Date.now() / 30_000));
+    const mfaEn = await reqRaw(`${httpsBase}/api/v1/auth/mfa/enable`, {
+      method: "POST",
+      headers: ownerAuthHdr,
+      body: { totpCode: validTotp },
+    });
+    assert.equal(mfaEn.status, 200);
+
+    const mfaPrompt = await reqRaw(`${httpsBase}/api/v1/auth/login`, {
+      method: "POST",
+      body: { email: "owner@betalogistics.in", password: "Beta#ResetPass2026!" },
+    });
+    assert.equal(mfaPrompt.status, 200);
+    assert.equal(mfaPrompt.json.mfaRequired, true);
+
+    // Registration follow-up payment link email
+    const leadPost = await reqRaw(`${httpsBase}/api/public/billing/register`, {
+      method: "POST",
+      body: {
+        fullName: "Neha Verma",
+        companyName: "Verma Foods",
+        phone: "+919811122334",
+        email: "neha@vermafoods.in",
+        cameraCount: 12,
+        planCode: "ivms_onetime",
+      },
+    });
+    assert.equal(leadPost.status, 201);
+    const payLinkRes = await reqRaw(`${httpsBase}/api/v1/billing/registrations/${encodeURIComponent(leadPost.json.registration.id)}/send-payment-link`, {
+      method: "POST",
+      headers: authHdr,
+      body: {},
+    });
+    assert.equal(payLinkRes.status, 200);
+    assert.equal(payLinkRes.json.registration.status, "link_sent");
+    assert.match(payLinkRes.json.checkoutUrl, /channels=12/);
+
+    // License status suspend / reactivate
+    const licsRes = await reqRaw(`${httpsBase}/api/v1/licenses`, { headers: authHdr });
+    assert.equal(licsRes.status, 200);
+    const targetLic = licsRes.json.licenses[0];
+    assert.ok(targetLic);
+    const susp = await reqRaw(`${httpsBase}/api/v1/licenses/${encodeURIComponent(targetLic.id)}/status`, {
+      method: "POST",
+      headers: authHdr,
+      body: { status: "suspended" },
+    });
+    assert.equal(susp.status, 200);
+    assert.equal(susp.json.license.status, "suspended");
+    const react = await reqRaw(`${httpsBase}/api/v1/licenses/${encodeURIComponent(targetLic.id)}/status`, {
+      method: "POST",
+      headers: authHdr,
+      body: { status: "active" },
+    });
+    assert.equal(react.status, 200);
+    assert.equal(react.json.license.status, "active");
+
+    // Manual monitor sweep with expiring 4d license + 96% disk NVR telemetry
+    const devExpiring = await reqRaw(`${httpsBase}/api/v1/licenses/grant`, {
+      method: "POST",
+      headers: authHdr,
+      body: {
+        deviceId: devId,
+        deviceUid: "VGL-E2E-UPG",
+        planCode: "1y",
+        expiresAt: new Date(Date.now() + 4 * 86_400_000).toISOString(),
+        entitlements: { vms_channels: 16 },
+      },
+    });
+    assert.equal(devExpiring.status, 200);
+    await reqRaw(`${httpsBase}/api/nvr/heartbeat`, {
+      method: "POST",
+      body: { device_uid: "VGL-E2E-UPG", hardware_id: hwId, disk_used_pct: 96, cpu_pct: 20 },
+    });
+    const monRes = await reqRaw(`${httpsBase}/api/v1/notifications/run-checks`, {
+      method: "POST",
+      headers: authHdr,
+      body: {},
+    });
+    assert.equal(monRes.status, 200);
+    assert.equal(monRes.json.expiry.sent, 1);
+    assert.equal(monRes.json.health.sent, 1);
+
+    const actPageRes = await reqRaw(`${httpsBase}/activate`);
+    assert.equal(actPageRes.status, 200);
+    assert.match(actPageRes.text, /vigil-logo\.png/);
+    assert.match(actPageRes.text, /hero-diagram-svg/);
+    assert.match(actPageRes.text, /Customer &amp; Site Registration/);
+
+    const logoRes = await reqRaw(`${httpsBase}/vigil-logo.png`);
+    assert.equal(logoRes.status, 200);
+    assert.equal(logoRes.headers["content-type"], "image/png");
+    assert.equal(logoRes.rawBuf[0], 0x89);
+    assert.equal(logoRes.rawBuf[1], 0x50);
+
+    // 6. Per-NVR OTA Rollout: Browser upload, version/signature check, selective push/pin, heartbeat pull_update & command-result
+    const hwId2 = "ff".repeat(32);
+    const nvr2Reg = await reqRaw(`${httpsBase}/api/nvr/auto-register`, {
+      method: "POST",
+      body: { device_uid: "VGL-E2E-NVR2", hardware_id: hwId2, verification_code: "E2ENVR02", site_name: "Depot East" },
+    });
+    assert.equal(nvr2Reg.status, 200);
+
+    const targetedBundle = Buffer.from("\x1f\x8bmock-targeted-tar-gz-bundle-payload-2.6.0", "latin1");
+    const upTargetedOta = await reqRaw(
+      `${httpsBase}/api/v1/ota/upload?channel=linux&version=2.6.0-nvr2&commit=cafebabe2600&branch=main&target_device_uids=VGL-E2E-NVR2&message=Targeted+NVR2+fix`,
+      {
+        method: "POST",
+        headers: { ...authHdr, "Content-Type": "application/gzip" },
+        body: targetedBundle,
+      }
+    );
+    assert.equal(upTargetedOta.status, 201);
+    const r2 = upTargetedOta.json.release;
+    assert.deepEqual(r2.target_device_uids, ["VGL-E2E-NVR2"]);
+    assert.ok(r2.bundle_signature);
+
+    // NVR1 (VGL-E2E-UPG) sees fleet release upOta, while NVR2 (VGL-E2E-NVR2) sees targeted r2
+    const verNvr1 = await reqRaw(`${httpsBase}/api/nvr/software/version?channel=linux&device_uid=VGL-E2E-UPG`);
+    assert.equal(verNvr1.status, 200);
+    assert.equal(verNvr1.json.bundle_ready, true);
+    assert.equal(verNvr1.json.release_id, upOta.json.release.id);
+
+    const verNvr2 = await reqRaw(`${httpsBase}/api/nvr/software/version?channel=linux&device_uid=VGL-E2E-NVR2`);
+    assert.equal(verNvr2.status, 200);
+    assert.equal(verNvr2.json.bundle_ready, true);
+    assert.equal(verNvr2.json.release_id, r2.id);
+
+    // Verify raw-buffer Ed25519 signature against portal's public key
+    const pubKeyRes = await reqRaw(`${httpsBase}/api/nvr/ota/public-key`);
+    assert.equal(pubKeyRes.status, 200);
+    assert.equal(
+      crypto.verify(null, targetedBundle, pubKeyRes.json.publicKeyPem, Buffer.from(verNvr2.json.signature, "base64")),
+      true
+    );
+
+    // Push targeted r2 specifically to VGL-E2E-UPG (pins + queues pull_update)
+    const pushRes = await reqRaw(`${httpsBase}/api/v1/ota/push`, {
+      method: "POST",
+      headers: authHdr,
+      body: { releaseId: r2.id, deviceUids: ["VGL-E2E-UPG"] },
+    });
+    assert.equal(pushRes.status, 200);
+    assert.equal(pushRes.json.queuedCount, 1);
+
+    // Version endpoint now resolves VGL-E2E-UPG to pinned r2, and heartbeat delivers pull_update command
+    const verPinned = await reqRaw(`${httpsBase}/api/nvr/software/version?channel=linux&device_uid=VGL-E2E-UPG`);
+    assert.equal(verPinned.status, 200);
+    assert.equal(verPinned.json.release_id, r2.id);
+
+    const hbCmdRes = await reqRaw(`${httpsBase}/api/nvr/heartbeat`, {
+      method: "POST",
+      body: { device_uid: "VGL-E2E-UPG", hardware_id: hwId, disk_used_pct: 40, cpu_pct: 15 },
+    });
+    assert.equal(hbCmdRes.status, 200);
+    const pullCmd = (hbCmdRes.json.commands || []).find((c) => c.command_type === "pull_update");
+    assert.ok(pullCmd);
+    assert.equal(pullCmd.payload.release_id, r2.id);
+    assert.equal(pullCmd.payload.sha256, r2.sha256);
+
+    // NVR downloads exact binary bytes from /api/nvr/software/bundle
+    const dlNvrBundle = await reqRaw(`${httpsBase}${pullCmd.payload.download_url}`, {
+      headers: { "X-ABSNet-Client": "absnet-nvr", "X-Device-Uid": "VGL-E2E-UPG" },
+    });
+    assert.equal(dlNvrBundle.status, 200);
+    assert.equal(Buffer.compare(dlNvrBundle.rawBuf, targetedBundle), 0);
+
+    // NVR reports pull_update success back -> updates device ota_last_status telemetry
+    const ackRes = await reqRaw(`${httpsBase}/api/nvr/command-result`, {
+      method: "POST",
+      body: { command_id: pullCmd.id, ok: true, result: "Updated to 2.6.0-nvr2" },
+    });
+    assert.equal(ackRes.status, 200);
+
+    const detAfterOta = await reqRaw(`${httpsBase}/api/v1/devices/VGL-E2E-UPG/details`, { headers: authHdr });
+    assert.equal(detAfterOta.status, 200);
+    assert.equal(detAfterOta.json.device.ota_last_status, "succeeded");
+    assert.equal(detAfterOta.json.device.target_ota_release_id, r2.id);
+
+    // Clear pin on VGL-E2E-UPG -> reverts version lookup back to fleet upOta
+    const clearPin = await reqRaw(`${httpsBase}/api/v1/ota/pin`, {
+      method: "POST",
+      headers: authHdr,
+      body: { deviceUids: ["VGL-E2E-UPG"], clear: true },
+    });
+    assert.equal(clearPin.status, 200);
+    const verReverted = await reqRaw(`${httpsBase}/api/nvr/software/version?channel=linux&device_uid=VGL-E2E-UPG`);
+    assert.equal(verReverted.json.release_id, upOta.json.release.id);
+
+    // 7. Non-Commercial Factory Hardware NVR provisioning + Hardware Lock vs Commercial VMS Floating
+    const hwBox = "ab".repeat(32);
+    const provHttp = await reqRaw(`${httpsBase}/api/v1/licensing/provision-hardware-nvr`, {
+      method: "POST",
+      headers: authHdr,
+      body: { deviceUid: "VGL-HW8-BOX", hardwareId: hwBox, channels: 8, siteName: "Vigil 8CH Box" },
+    });
+    assert.equal(provHttp.status, 201);
+    assert.equal(provHttp.json.license.plan_code, "lifetime");
+    assert.equal(provHttp.json.license.deployment_mode, "non_commercial_hardware");
+    assert.match(provHttp.json.factoryKey, /^VGL1\./);
+
+    const rogueBoxSync = await reqRaw(`${httpsBase}/api/nvr/sync-license`, {
+      method: "POST",
+      body: { device_uid: "VGL-HW8-BOX", hardware_id: "cd".repeat(32) },
+    });
+    assert.equal(rogueBoxSync.status, 403);
+
+    const validBoxSync = await reqRaw(`${httpsBase}/api/nvr/sync-license`, {
+      method: "POST",
+      body: { device_uid: "VGL-HW8-BOX", hardware_id: hwBox },
+    });
+    assert.equal(validBoxSync.status, 200);
+    assert.equal(validBoxSync.json.non_commercial, true);
+    assert.equal(validBoxSync.json.channel_limit, 8);
+    assert.equal(validBoxSync.json.is_lifetime, true);
+  } finally {
+    http.globalAgent.destroy();
+    https.globalAgent.destroy();
+    await app.stop();
+    if (origBootstrap === undefined) delete process.env.VIGIL_AUTO_BOOTSTRAP;
+    else process.env.VIGIL_AUTO_BOOTSTRAP = origBootstrap;
+    if (origOtaKey === undefined) delete process.env.VIGIL_OTA_DEPLOY_KEY;
+    else process.env.VIGIL_OTA_DEPLOY_KEY = origOtaKey;
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
 });

@@ -37,6 +37,10 @@ const SYNC_ORDER = [
   "backups",
   "licenses",
   "offline_keys",
+  "license_plans",
+  "channel_slabs",
+  "customer_registrations",
+  "billing_orders",
   "ota_releases",
   "resource_shares",
   "persons",
@@ -50,6 +54,8 @@ const SYNC_ORDER = [
   "api_clients",
   "acs_attendance_events",
   "audit_logs",
+  "billing_settings",
+  "company_profile",
 ];
 
 /**
@@ -111,7 +117,164 @@ export async function createMysqlAdapter({
     }
   }
 
+  async function safeAddCol(table, colDef) {
+    try {
+      await pool.query(`ALTER TABLE ${table} ADD COLUMN ${colDef}`);
+    } catch (err) {
+      if (err?.code !== "ER_DUP_FIELDNAME" && !String(err?.message || "").includes("Duplicate column")) {
+        throw err;
+      }
+    }
+  }
+
+  async function ensureBillingTables() {
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS license_plans (
+        id CHAR(36) PRIMARY KEY,
+        org_id CHAR(36) NOT NULL,
+        plan_code VARCHAR(32) NOT NULL UNIQUE,
+        name VARCHAR(120) NOT NULL,
+        description TEXT NULL,
+        duration_days INT NOT NULL DEFAULT 365,
+        is_lifetime TINYINT(1) NOT NULL DEFAULT 0,
+        vms_channels INT NOT NULL DEFAULT 32,
+        acs_doors INT NOT NULL DEFAULT 4,
+        vdp_stations INT NOT NULL DEFAULT 2,
+        attendance_terminals INT NOT NULL DEFAULT 2,
+        currency VARCHAR(8) NOT NULL DEFAULT 'INR',
+        price_minor INT NOT NULL DEFAULT 0,
+        pricing_model VARCHAR(24) NOT NULL DEFAULT 'fixed',
+        include_base_fee TINYINT(1) NOT NULL DEFAULT 1,
+        rate_multiplier_pct INT NOT NULL DEFAULT 100,
+        features_json JSON NOT NULL,
+        badge VARCHAR(48) NOT NULL DEFAULT '',
+        sort_order INT NOT NULL DEFAULT 10,
+        active TINYINT(1) NOT NULL DEFAULT 1,
+        created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+        updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+        INDEX idx_plan_active (active, sort_order)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+    await safeAddCol("license_plans", "pricing_model VARCHAR(24) NOT NULL DEFAULT 'fixed'");
+    await safeAddCol("license_plans", "include_base_fee TINYINT(1) NOT NULL DEFAULT 1");
+    await safeAddCol("license_plans", "rate_multiplier_pct INT NOT NULL DEFAULT 100");
+
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS channel_slabs (
+        id CHAR(36) PRIMARY KEY,
+        org_id CHAR(36) NOT NULL,
+        label VARCHAR(120) NOT NULL,
+        min_channels INT NOT NULL DEFAULT 1,
+        max_channels INT NOT NULL DEFAULT 8,
+        per_channel_minor INT NOT NULL DEFAULT 0,
+        flat_slab_minor INT NOT NULL DEFAULT 0,
+        currency VARCHAR(8) NOT NULL DEFAULT 'INR',
+        sort_order INT NOT NULL DEFAULT 10,
+        active TINYINT(1) NOT NULL DEFAULT 1,
+        created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+        updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+        INDEX idx_slab_range (active, min_channels, max_channels)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS customer_registrations (
+        id CHAR(36) PRIMARY KEY,
+        org_id CHAR(36) NOT NULL,
+        device_id CHAR(36) NULL,
+        device_uid VARCHAR(64) NOT NULL DEFAULT '',
+        hardware_id VARCHAR(128) NOT NULL DEFAULT '',
+        full_name VARCHAR(160) NOT NULL,
+        company_name VARCHAR(160) NOT NULL DEFAULT '',
+        email VARCHAR(190) NOT NULL,
+        phone VARCHAR(32) NOT NULL DEFAULT '',
+        city VARCHAR(120) NOT NULL DEFAULT '',
+        site_address VARCHAR(300) NOT NULL DEFAULT '',
+        tax_id VARCHAR(64) NOT NULL DEFAULT '',
+        system_type VARCHAR(48) NOT NULL DEFAULT 'ivms',
+        camera_count INT NOT NULL DEFAULT 8,
+        plan_id CHAR(36) NULL,
+        plan_code VARCHAR(32) NOT NULL DEFAULT '',
+        plan_name VARCHAR(120) NOT NULL DEFAULT '',
+        quoted_amount_minor INT NOT NULL DEFAULT 0,
+        currency VARCHAR(8) NOT NULL DEFAULT 'INR',
+        status VARCHAR(24) NOT NULL DEFAULT 'registered',
+        order_id CHAR(36) NULL,
+        notes TEXT NULL,
+        created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+        updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+        INDEX idx_custreg_dev (device_uid, email)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS billing_orders (
+        id CHAR(36) PRIMARY KEY,
+        order_number VARCHAR(48) NOT NULL UNIQUE,
+        org_id CHAR(36) NOT NULL,
+        device_id CHAR(36) NULL,
+        device_uid VARCHAR(64) NOT NULL,
+        hardware_id VARCHAR(128) NOT NULL DEFAULT '',
+        registration_id CHAR(36) NULL,
+        plan_id CHAR(36) NULL,
+        plan_code VARCHAR(32) NOT NULL,
+        plan_name VARCHAR(120) NOT NULL,
+        duration_days INT NOT NULL DEFAULT 365,
+        is_lifetime TINYINT(1) NOT NULL DEFAULT 0,
+        channel_count INT NOT NULL DEFAULT 32,
+        base_installation_minor INT NOT NULL DEFAULT 0,
+        channel_charge_minor INT NOT NULL DEFAULT 0,
+        subtotal_minor INT NOT NULL DEFAULT 0,
+        tax_rate_pct DECIMAL(5,2) NOT NULL DEFAULT 0,
+        tax_label VARCHAR(32) NOT NULL DEFAULT 'GST',
+        tax_minor INT NOT NULL DEFAULT 0,
+        slab_breakdown_json JSON NULL,
+        entitlements_json JSON NOT NULL,
+        currency VARCHAR(8) NOT NULL DEFAULT 'INR',
+        amount_minor INT NOT NULL DEFAULT 0,
+        gateway VARCHAR(24) NOT NULL DEFAULT 'razorpay',
+        gateway_order_id VARCHAR(128) NOT NULL DEFAULT '',
+        gateway_payment_id VARCHAR(128) NOT NULL DEFAULT '',
+        gateway_session_id VARCHAR(128) NOT NULL DEFAULT '',
+        customer_name VARCHAR(160) NOT NULL DEFAULT '',
+        customer_email VARCHAR(190) NOT NULL DEFAULT '',
+        customer_phone VARCHAR(32) NOT NULL DEFAULT '',
+        company_name VARCHAR(160) NOT NULL DEFAULT '',
+        tax_id VARCHAR(64) NOT NULL DEFAULT '',
+        status VARCHAR(24) NOT NULL DEFAULT 'created',
+        license_expires_at VARCHAR(32) NOT NULL DEFAULT '',
+        paid_at DATETIME(3) NULL,
+        created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+        updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+        INDEX idx_order_dev (device_uid, status),
+        INDEX idx_order_gw (gateway_order_id, gateway_session_id)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+    await safeAddCol("billing_orders", "registration_id CHAR(36) NULL");
+    await safeAddCol("billing_orders", "channel_count INT NOT NULL DEFAULT 32");
+    await safeAddCol("billing_orders", "base_installation_minor INT NOT NULL DEFAULT 0");
+    await safeAddCol("billing_orders", "channel_charge_minor INT NOT NULL DEFAULT 0");
+    await safeAddCol("billing_orders", "subtotal_minor INT NOT NULL DEFAULT 0");
+    await safeAddCol("billing_orders", "tax_rate_pct DECIMAL(5,2) NOT NULL DEFAULT 0");
+    await safeAddCol("billing_orders", "tax_label VARCHAR(32) NOT NULL DEFAULT 'GST'");
+    await safeAddCol("billing_orders", "tax_minor INT NOT NULL DEFAULT 0");
+    await safeAddCol("ota_releases", "channel VARCHAR(32) NOT NULL DEFAULT 'all'");
+    await safeAddCol("ota_releases", "branch VARCHAR(64) NOT NULL DEFAULT 'main'");
+    await safeAddCol("ota_releases", "file_name VARCHAR(255) NOT NULL DEFAULT ''");
+    await safeAddCol("ota_releases", "bundle_signature TEXT NULL");
+    await safeAddCol("ota_releases", "target_device_uids JSON NULL");
+    await safeAddCol("billing_orders", "slab_breakdown_json JSON NULL");
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS portal_kv_settings (
+        setting_key VARCHAR(64) PRIMARY KEY,
+        value_json JSON NOT NULL,
+        updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+  }
+
   async function loadAllTables() {
+    await ensureBillingTables();
     const q = async (sql) => (await pool.query(sql))[0];
     const [
       organizations,
@@ -127,6 +290,10 @@ export async function createMysqlAdapter({
       backups,
       licenses,
       offline_keys,
+      license_plans,
+      channel_slabs,
+      customer_registrations,
+      billing_orders,
       ota_releases,
       resource_shares,
       persons,
@@ -140,6 +307,7 @@ export async function createMysqlAdapter({
       vdp_calls,
       api_clients,
       audit_logs,
+      portal_kv_settings,
     ] = await Promise.all([
       q("SELECT * FROM organizations ORDER BY created_at ASC"),
       q("SELECT * FROM sites ORDER BY created_at ASC"),
@@ -154,6 +322,10 @@ export async function createMysqlAdapter({
       q("SELECT * FROM backups ORDER BY id ASC"),
       q("SELECT * FROM licenses ORDER BY created_at ASC"),
       q("SELECT * FROM offline_keys ORDER BY created_at ASC"),
+      q("SELECT * FROM license_plans ORDER BY sort_order ASC, created_at ASC"),
+      q("SELECT * FROM channel_slabs ORDER BY sort_order ASC, min_channels ASC"),
+      q("SELECT * FROM customer_registrations ORDER BY created_at DESC LIMIT 1000"),
+      q("SELECT * FROM billing_orders ORDER BY created_at DESC LIMIT 1000"),
       q("SELECT * FROM ota_releases ORDER BY created_at DESC"),
       q("SELECT * FROM resource_shares ORDER BY created_at ASC"),
       q("SELECT * FROM persons ORDER BY created_at ASC"),
@@ -167,7 +339,9 @@ export async function createMysqlAdapter({
       q("SELECT * FROM vdp_calls ORDER BY started_at DESC LIMIT 500"),
       q("SELECT * FROM api_clients ORDER BY created_at ASC"),
       q("SELECT * FROM audit_logs ORDER BY seq_id ASC"),
+      q("SELECT * FROM portal_kv_settings"),
     ]);
+    const kvMap = new Map(portal_kv_settings.map((r) => [r.setting_key, parseJsonCol(r.value_json, {})]));
 
     return {
       organizations: organizations.map((r) => ({ ...r, branding_json: parseJsonCol(r.branding_json, {}), created_at: toIso(r.created_at) })),
@@ -189,7 +363,45 @@ export async function createMysqlAdapter({
       backups: backups.map((r) => ({ ...r, created_at: toIso(r.created_at) })),
       licenses: licenses.map((r) => ({ ...r, entitlements_json: parseJsonCol(r.entitlements_json, {}), expires_at: toIso(r.expires_at), created_at: toIso(r.created_at) })),
       offline_keys: offline_keys.map((r) => ({ ...r, entitlements_json: parseJsonCol(r.entitlements_json, {}), created_at: toIso(r.created_at) })),
-      ota_releases: ota_releases.map((r) => ({ ...r, commit: r.commit_hash || "", created_at: toIso(r.created_at) })),
+      license_plans: license_plans.map((r) => ({
+        ...r,
+        is_lifetime: Boolean(r.is_lifetime),
+        include_base_fee: r.include_base_fee !== 0,
+        active: Boolean(r.active),
+        features_json: parseJsonCol(r.features_json, []),
+        created_at: toIso(r.created_at),
+        updated_at: toIso(r.updated_at),
+      })),
+      channel_slabs: channel_slabs.map((r) => ({
+        ...r,
+        active: Boolean(r.active),
+        created_at: toIso(r.created_at),
+        updated_at: toIso(r.updated_at),
+      })),
+      customer_registrations: customer_registrations.map((r) => ({
+        ...r,
+        created_at: toIso(r.created_at),
+        updated_at: toIso(r.updated_at),
+      })),
+      billing_orders: billing_orders.map((r) => ({
+        ...r,
+        is_lifetime: Boolean(r.is_lifetime),
+        slab_breakdown_json: parseJsonCol(r.slab_breakdown_json, []),
+        entitlements_json: parseJsonCol(r.entitlements_json, {}),
+        paid_at: toIso(r.paid_at),
+        created_at: toIso(r.created_at),
+        updated_at: toIso(r.updated_at),
+      })),
+      ota_releases: ota_releases.map((r) => ({
+        ...r,
+        commit: r.commit_hash || "",
+        channel: r.channel || "all",
+        branch: r.branch || "main",
+        file_name: r.file_name || "",
+        bundle_signature: r.bundle_signature || "",
+        target_device_uids: parseJsonCol(r.target_device_uids, []),
+        created_at: toIso(r.created_at),
+      })),
       resource_shares: resource_shares.map((r) => ({
         ...r,
         allowed_channels: parseJsonCol(r.allowed_channels, ["*"]),
@@ -225,13 +437,33 @@ export async function createMysqlAdapter({
         created_at: toIso(r.created_at),
       })),
       audit_logs: audit_logs.map((r) => ({ ...r, details_json: parseJsonCol(r.details_json, {}), created_at: toIso(r.created_at) })),
+      ...(kvMap.has("billing_settings") ? { billing_settings: kvMap.get("billing_settings") } : {}),
+      ...(kvMap.has("company_profile") ? { company_profile: kvMap.get("company_profile") } : {}),
     };
   }
 
   async function syncSingleTable(conn, tableName, rows) {
+    if (tableName === "billing_settings" || tableName === "company_profile") {
+      if (rows && typeof rows === "object") {
+        await conn.execute(
+          `INSERT INTO portal_kv_settings (setting_key, value_json, updated_at)
+           VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE value_json=VALUES(value_json), updated_at=VALUES(updated_at)`,
+          [tableName, JSON.stringify(rows), toMysqlDt(new Date().toISOString())]
+        );
+      }
+      return;
+    }
     if (!Array.isArray(rows)) return;
     if (tableName === "otp_challenges" || tableName === "anti_passback_states") {
       await conn.execute(`DELETE FROM ${tableName}`);
+    }
+    if (tableName === "license_plans" || tableName === "channel_slabs") {
+      if (rows.length === 0) {
+        await conn.execute(`DELETE FROM ${tableName}`);
+      } else {
+        const placeholders = rows.map(() => "?").join(",");
+        await conn.execute(`DELETE FROM ${tableName} WHERE id NOT IN (${placeholders})`, rows.map((r) => r.id));
+      }
     }
     for (const r of rows) {
       if (tableName === "organizations") {
@@ -321,11 +553,69 @@ export async function createMysqlAdapter({
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE status=VALUES(status)`,
           [r.id, r.jti, r.org_id, r.device_uid || "", r.hardware_id, r.plan_code, JSON.stringify(r.entitlements_json || {}), String(r.expires_at || ""), r.status, r.key_preview || "", r.issued_by ?? null, toMysqlDt(r.created_at)]
         );
+      } else if (tableName === "license_plans") {
+        await conn.execute(
+          `INSERT INTO license_plans (id, org_id, plan_code, name, description, duration_days, is_lifetime, vms_channels, acs_doors, vdp_stations, attendance_terminals, currency, price_minor, pricing_model, include_base_fee, rate_multiplier_pct, features_json, badge, sort_order, active, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON DUPLICATE KEY UPDATE plan_code=VALUES(plan_code), name=VALUES(name), description=VALUES(description), duration_days=VALUES(duration_days), is_lifetime=VALUES(is_lifetime), vms_channels=VALUES(vms_channels), acs_doors=VALUES(acs_doors), vdp_stations=VALUES(vdp_stations), attendance_terminals=VALUES(attendance_terminals), currency=VALUES(currency), price_minor=VALUES(price_minor), pricing_model=VALUES(pricing_model), include_base_fee=VALUES(include_base_fee), rate_multiplier_pct=VALUES(rate_multiplier_pct), features_json=VALUES(features_json), badge=VALUES(badge), sort_order=VALUES(sort_order), active=VALUES(active), updated_at=VALUES(updated_at)`,
+          [
+            r.id, r.org_id, r.plan_code, r.name, r.description || "", Number(r.duration_days || 0), r.is_lifetime ? 1 : 0,
+            Number(r.vms_channels || 32), Number(r.acs_doors || 4), Number(r.vdp_stations || 2), Number(r.attendance_terminals || 2),
+            r.currency || "INR", Number(r.price_minor || 0), r.pricing_model || "fixed", r.include_base_fee !== false ? 1 : 0,
+            Number(r.rate_multiplier_pct ?? 100), JSON.stringify(r.features_json || []), r.badge || "",
+            Number(r.sort_order || 10), r.active !== false ? 1 : 0, toMysqlDt(r.created_at), toMysqlDt(r.updated_at || r.created_at),
+          ]
+        );
+      } else if (tableName === "channel_slabs") {
+        await conn.execute(
+          `INSERT INTO channel_slabs (id, org_id, label, min_channels, max_channels, per_channel_minor, flat_slab_minor, currency, sort_order, active, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON DUPLICATE KEY UPDATE label=VALUES(label), min_channels=VALUES(min_channels), max_channels=VALUES(max_channels), per_channel_minor=VALUES(per_channel_minor), flat_slab_minor=VALUES(flat_slab_minor), currency=VALUES(currency), sort_order=VALUES(sort_order), active=VALUES(active), updated_at=VALUES(updated_at)`,
+          [
+            r.id, r.org_id, r.label, Number(r.min_channels || 1), Number(r.max_channels || 8),
+            Number(r.per_channel_minor || 0), Number(r.flat_slab_minor || 0), r.currency || "INR",
+            Number(r.sort_order || 10), r.active !== false ? 1 : 0, toMysqlDt(r.created_at), toMysqlDt(r.updated_at || r.created_at),
+          ]
+        );
+      } else if (tableName === "customer_registrations") {
+        await conn.execute(
+          `INSERT INTO customer_registrations (id, org_id, device_id, device_uid, hardware_id, full_name, company_name, email, phone, city, site_address, tax_id, system_type, camera_count, plan_id, plan_code, plan_name, quoted_amount_minor, currency, status, order_id, notes, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON DUPLICATE KEY UPDATE device_id=VALUES(device_id), full_name=VALUES(full_name), company_name=VALUES(company_name), phone=VALUES(phone), city=VALUES(city), site_address=VALUES(site_address), camera_count=VALUES(camera_count), plan_id=VALUES(plan_id), plan_code=VALUES(plan_code), plan_name=VALUES(plan_name), quoted_amount_minor=VALUES(quoted_amount_minor), status=VALUES(status), order_id=VALUES(order_id), updated_at=VALUES(updated_at)`,
+          [
+            r.id, r.org_id, r.device_id ?? null, r.device_uid || "", r.hardware_id || "", r.full_name,
+            r.company_name || "", r.email, r.phone || "", r.city || "", r.site_address || "", r.tax_id || "",
+            r.system_type || "ivms", Number(r.camera_count || 8), r.plan_id ?? null, r.plan_code || "",
+            r.plan_name || "", Number(r.quoted_amount_minor || 0), r.currency || "INR", r.status || "registered",
+            r.order_id ?? null, r.notes || "", toMysqlDt(r.created_at), toMysqlDt(r.updated_at || r.created_at),
+          ]
+        );
+      } else if (tableName === "billing_orders") {
+        await conn.execute(
+          `INSERT INTO billing_orders (id, order_number, org_id, device_id, device_uid, hardware_id, registration_id, plan_id, plan_code, plan_name, duration_days, is_lifetime, channel_count, base_installation_minor, channel_charge_minor, subtotal_minor, tax_rate_pct, tax_label, tax_minor, slab_breakdown_json, entitlements_json, currency, amount_minor, gateway, gateway_order_id, gateway_payment_id, gateway_session_id, customer_name, customer_email, customer_phone, company_name, tax_id, status, license_expires_at, paid_at, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON DUPLICATE KEY UPDATE device_id=VALUES(device_id), registration_id=VALUES(registration_id), gateway_order_id=VALUES(gateway_order_id), gateway_payment_id=VALUES(gateway_payment_id), gateway_session_id=VALUES(gateway_session_id), status=VALUES(status), license_expires_at=VALUES(license_expires_at), paid_at=VALUES(paid_at), updated_at=VALUES(updated_at)`,
+          [
+            r.id, r.order_number, r.org_id, r.device_id ?? null, r.device_uid, r.hardware_id || "", r.registration_id ?? null,
+            r.plan_id ?? null, r.plan_code, r.plan_name, Number(r.duration_days || 0), r.is_lifetime ? 1 : 0,
+            Number(r.channel_count || 32), Number(r.base_installation_minor || 0), Number(r.channel_charge_minor || 0),
+            Number(r.subtotal_minor || 0), Number(r.tax_rate_pct || 0), r.tax_label || "GST", Number(r.tax_minor || 0),
+            JSON.stringify(r.slab_breakdown_json || []), JSON.stringify(r.entitlements_json || {}),
+            r.currency || "INR", Number(r.amount_minor || 0), r.gateway || "razorpay", r.gateway_order_id || "",
+            r.gateway_payment_id || "", r.gateway_session_id || "", r.customer_name || "", r.customer_email || "",
+            r.customer_phone || "", r.company_name || "", r.tax_id || "", r.status || "created", r.license_expires_at || "",
+            toMysqlDt(r.paid_at), toMysqlDt(r.created_at), toMysqlDt(r.updated_at || r.created_at),
+          ]
+        );
       } else if (tableName === "ota_releases") {
         await conn.execute(
-          `INSERT IGNORE INTO ota_releases (id, component, version, commit_hash, sha256, download_url, signature, notes, published_by, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          [r.id, r.component, r.version, r.commit || "", r.sha256, r.download_url, r.signature, r.notes || "", r.published_by ?? null, toMysqlDt(r.created_at)]
+          `INSERT INTO ota_releases (id, component, channel, version, commit_hash, branch, sha256, file_name, download_url, signature, bundle_signature, target_device_uids, notes, published_by, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE target_device_uids=VALUES(target_device_uids), notes=VALUES(notes)`,
+          [
+            r.id, r.component, r.channel || "all", r.version, r.commit || "", r.branch || "main",
+            r.sha256, r.file_name || "", r.download_url, r.signature, r.bundle_signature || "",
+            JSON.stringify(r.target_device_uids || []), r.notes || "", r.published_by ?? null, toMysqlDt(r.created_at),
+          ]
         );
       } else if (tableName === "resource_shares") {
         await conn.execute(

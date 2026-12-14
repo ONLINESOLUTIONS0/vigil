@@ -13,7 +13,10 @@ import { createAccessControlService } from "./modules/control/access-control-ser
 import { createAttendanceService } from "./modules/control/attendance-service.js";
 import { createDeviceFleetService } from "./modules/devices/device-fleet-service.js";
 import { createIamService } from "./modules/iam/iam-service.js";
+import { createBillingService } from "./modules/licensing/billing-service.js";
 import { createLicensingService } from "./modules/licensing/licensing-service.js";
+import { createMailerService } from "./modules/notifications/mailer-service.js";
+import { createNotificationMonitorService } from "./modules/notifications/monitor-service.js";
 import { createArtemisOpenApiGateway } from "./modules/openapi/artemis-gateway.js";
 import { createP2pService } from "./modules/p2p/p2p-service.js";
 import { appendAuditEntry, verifyAuditChain } from "./security/audit-chain.js";
@@ -77,6 +80,13 @@ function readRawBody(req, maxBytes = 4_194_304) {
   });
 }
 
+function timingSafeKeyMatch(a, b) {
+  const aBuf = Buffer.from(String(a || ""), "utf8");
+  const bBuf = Buffer.from(String(b || ""), "utf8");
+  if (!aBuf.length || aBuf.length !== bBuf.length) return false;
+  return crypto.timingSafeEqual(aBuf, bBuf);
+}
+
 function readJsonBody(req, maxBytes = 2_097_152) {
   return readRawBody(req, maxBytes).then((buf) => {
     const raw = buf.toString("utf8");
@@ -99,16 +109,26 @@ function sendJson(req, res, status, data, extraHeaders = {}) {
   res.end(JSON.stringify(data));
 }
 
-function serveUiFile(req, res, fileName) {
+const UI_MIME_TYPES = {
+  ".html": "text/html; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".js": "application/javascript; charset=utf-8",
+  ".png": "image/png",
+  ".svg": "image/svg+xml",
+  ".ico": "image/x-icon",
+  ".webp": "image/webp",
+};
+
+function serveUiFile(req, res, fileName, headerOpts = {}) {
   const safeName = path.basename(fileName);
   const fullPath = path.join(UI_DIR, safeName);
   if (!fs.existsSync(fullPath)) {
     return sendJson(req, res, 404, { error: "UI asset not found" });
   }
   const ext = path.extname(safeName).toLowerCase();
-  const mime = ext === ".html" ? "text/html; charset=utf-8" : ext === ".css" ? "text/css; charset=utf-8" : "application/javascript; charset=utf-8";
+  const mime = UI_MIME_TYPES[ext] || "application/octet-stream";
   res.writeHead(200, {
-    ...buildSecurityHeaders(req),
+    ...buildSecurityHeaders(req, headerOpts),
     "Content-Type": mime,
     "Cache-Control": ext === ".html" ? "no-store" : "public, max-age=300",
   });
@@ -127,6 +147,7 @@ export async function createVigilPortalApp({
   gatewayHost = process.env.GATEWAY_HOST || host,
   enableGateways = true,
   sendOtpHook = null,
+  mailerTransportHook = null,
 } = {}) {
   const secrets = loadPortalSecrets({ dataDir, autoBootstrap: process.env.VIGIL_AUTO_BOOTSTRAP === "1" || process.env.NODE_ENV !== "production" });
   const vault = createCryptoVault(secrets.masterKey);
@@ -135,7 +156,11 @@ export async function createVigilPortalApp({
   const store = createPortalStore({ dataDir, vault, mysql, preloadedTables });
   await store.flushSync();
 
-  const iam = createIamService({ store, secrets, sendOtpHook });
+  const mailer = createMailerService({
+    store,
+    ...(mailerTransportHook ? { transportImpl: mailerTransportHook } : {}),
+  });
+  const iam = createIamService({ store, secrets, sendOtpHook, mailerHook: sendOtpHook ? null : mailer });
   const licensing = createLicensingService({ store, secrets });
   let p2p;
   const deviceFleet = createDeviceFleetService({
@@ -144,6 +169,15 @@ export async function createVigilPortalApp({
     secrets,
     onDeviceEvent: (uid, ev) => p2p?.pushEventToNvr(uid, ev),
   });
+  const billing = createBillingService({
+    store,
+    licensing,
+    deviceFleet,
+    iam,
+    mailer,
+    onDeviceEvent: (uid, ev) => p2p?.pushEventToNvr(uid, ev),
+  });
+  const monitor = createNotificationMonitorService({ store, mailer });
 
   let accessControl;
   const isupGateway = createIsup5Gateway({
@@ -180,6 +214,7 @@ export async function createVigilPortalApp({
   const artemis = createArtemisOpenApiGateway({ store, accessControl, attendance, getClientIpFn: getClientIp });
 
   const authRateLimit = createRateLimiter({ windowMs: 60_000, max: 30 });
+  const billingRateLimit = createRateLimiter({ windowMs: 60_000, max: 60 });
 
   function buildAuthCookies(req, { accessToken, refreshToken }) {
     const isHttps = Boolean(req.socket?.encrypted || req.headers?.["x-forwarded-proto"] === "https");
@@ -287,6 +322,16 @@ export async function createVigilPortalApp({
       if (req.method === "GET" && (pathname === "/styles.css" || pathname === "/app.js")) {
         return serveUiFile(req, res, pathname.slice(1));
       }
+      if (req.method === "GET" && (pathname === "/activate" || pathname === "/register" || pathname === "/renew" || pathname === "/plans" || pathname === "/checkout")) {
+        const allowRazorpayCheckout = store.state.billing_settings?.gateway_provider === "razorpay";
+        return serveUiFile(req, res, "activate.html", { allowRazorpayCheckout });
+      }
+      if (req.method === "GET" && (pathname === "/activate.css" || pathname === "/activate.js")) {
+        return serveUiFile(req, res, pathname.slice(1));
+      }
+      if (req.method === "GET" && (pathname === "/vigil-logo.png" || pathname === "/favicon.ico")) {
+        return serveUiFile(req, res, "vigil-logo.png");
+      }
       if (req.method === "GET" && (pathname === "/health" || pathname === "/api/v1/health")) {
         const dbOk = mysql ? await mysql.healthCheck().catch(() => false) : true;
         return sendJson(req, res, dbOk ? 200 : 503, { ok: dbOk, service: "vigil-portal", dbMode: mysql ? "mysql8" : "local-store" });
@@ -313,6 +358,36 @@ export async function createVigilPortalApp({
             support_hours: "Mon-Sat · 9:30 AM - 6:30 PM",
           },
         });
+      }
+
+      // Public Self-Service Licensing Landing, Quote & Order Lookup
+      if (req.method === "GET" && pathname === "/api/public/billing/bootstrap") {
+        const rl = billingRateLimit(ip);
+        if (!rl.allowed) return sendJson(req, res, 429, { error: "Rate limit exceeded. Try again shortly." });
+        const r = billing.getPublicBootstrap({
+          device_uid: reqUrl.searchParams.get("device_uid") || "",
+          hardware_id: reqUrl.searchParams.get("hardware_id") || "",
+          site_name: reqUrl.searchParams.get("site_name") || "",
+          channels: reqUrl.searchParams.get("channels") || "",
+        });
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+      if (req.method === "GET" && pathname === "/api/public/billing/quote") {
+        const rl = billingRateLimit(ip);
+        if (!rl.allowed) return sendJson(req, res, 429, { error: "Rate limit exceeded. Try again shortly." });
+        const r = billing.getPublicQuote({
+          planId: reqUrl.searchParams.get("plan_id") || "",
+          planCode: reqUrl.searchParams.get("plan_code") || "",
+          channels: reqUrl.searchParams.get("channels") || "8",
+          deviceUid: reqUrl.searchParams.get("device_uid") || "",
+        });
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+      if (req.method === "GET" && pathname === "/api/public/billing/order-status") {
+        const rl = billingRateLimit(ip);
+        if (!rl.allowed) return sendJson(req, res, 429, { error: "Rate limit exceeded. Try again shortly." });
+        const r = billing.getPublicOrderStatus(reqUrl.searchParams.get("order_id") || "");
+        return sendJson(req, res, r.status, r.data || { error: r.error });
       }
 
       // Scoped 15-minute HLS/media stream relay endpoint (supports relative media_kit / HLS segment URLs)
@@ -368,6 +443,145 @@ export async function createVigilPortalApp({
         return forwardOverNvrRelay(req, res, targetUid, `${rawSub}${reqUrl.search}`, rawBuf, auth.user, acl);
       }
 
+      function streamOtaBundleFile(req, res, rawName) {
+        const cleanName = String(rawName || "").trim();
+        const safeName = path.basename(cleanName);
+        if (!safeName || safeName !== cleanName || !/^[a-zA-Z0-9._-]+$/.test(safeName)) {
+          return sendJson(req, res, 400, { error: "Invalid OTA bundle filename." });
+        }
+        const otaBundlesDir = path.resolve(dataDir, "ota-bundles");
+        const fullPath = path.resolve(otaBundlesDir, safeName);
+        if (!fullPath.startsWith(otaBundlesDir + path.sep) || !fs.existsSync(fullPath) || !fs.statSync(fullPath).isFile()) {
+          return sendJson(req, res, 404, { error: "OTA bundle not found." });
+        }
+        res.writeHead(200, {
+          ...buildSecurityHeaders(req),
+          "Content-Type": "application/gzip",
+          "Content-Disposition": `attachment; filename="${safeName}"`,
+        });
+        fs.createReadStream(fullPath).pipe(res);
+      }
+
+      // Binary CI or Console OTA bundle upload & authenticated download (handled before JSON body parsing)
+      if (req.method === "POST" && pathname === "/api/v1/ota/upload") {
+        const expectedKey = String(process.env.VIGIL_OTA_DEPLOY_KEY || "").trim();
+        const suppliedKey = String(req.headers["x-vigil-ota-key"] || "").trim();
+        const keyValid = expectedKey.length > 0 && timingSafeKeyMatch(suppliedKey, expectedKey);
+        const otaAuth = keyValid ? null : authenticateRequest(req);
+        if (!keyValid) {
+          if (!otaAuth) {
+            return sendJson(req, res, 401, { error: "Valid X-Vigil-Ota-Key or super_admin authentication required." });
+          }
+          if (!otaAuth.viaBearer && !isSameOriginRequest(req)) {
+            return sendJson(req, res, 403, { error: "Cross-origin state-changing request rejected by CSRF guard." });
+          }
+          if (otaAuth.user.role !== "super_admin") {
+            return sendJson(req, res, 403, { error: "Only platform super_admin or deploy key can upload OTA bundles." });
+          }
+        }
+        const rawBuf = await readRawBody(req, 100 * 1024 * 1024);
+        if (!rawBuf.length) {
+          return sendJson(req, res, 400, { error: "Empty OTA bundle payload." });
+        }
+        const rawChannel = String(reqUrl.searchParams.get("channel") || "linux").toLowerCase();
+        const cleanChannel = rawChannel.replace(/[^a-z0-9._-]/g, "") || "linux";
+        const commit = String(reqUrl.searchParams.get("commit") || "").trim();
+        const version = String(reqUrl.searchParams.get("version") || "").trim();
+        const branch = String(reqUrl.searchParams.get("branch") || "main").trim() || "main";
+        const message = String(reqUrl.searchParams.get("message") || "").trim();
+        const ciSignature = String(reqUrl.searchParams.get("signature") || "").trim();
+        const component = String(reqUrl.searchParams.get("component") || "").trim();
+        const targetDeviceUids = String(reqUrl.searchParams.get("target_device_uids") || "")
+          .split(",")
+          .map((u) => u.trim().toUpperCase())
+          .filter(Boolean);
+        const cleanTag = String(version || commit || Date.now()).toLowerCase().replace(/[^a-z0-9._-]/g, "").slice(0, 32) || String(Date.now());
+        const safeFilename = `nvr-${cleanChannel}-${cleanTag}-${crypto.randomBytes(4).toString("hex")}.tar.gz`;
+        const otaBundlesDir = path.resolve(dataDir, "ota-bundles");
+        fs.mkdirSync(otaBundlesDir, { recursive: true });
+        fs.writeFileSync(path.resolve(otaBundlesDir, safeFilename), rawBuf);
+        const sha256 = crypto.createHash("sha256").update(rawBuf).digest("hex");
+        const bundleSignature = crypto.sign(null, rawBuf, secrets.ota.privateKeyPem).toString("base64");
+        const downloadUrl = `/api/v1/ota/download/${encodeURIComponent(safeFilename)}`;
+        const r = licensing.recordUploadedOtaBundle({
+          channel: cleanChannel,
+          component,
+          version,
+          commit,
+          branch,
+          message,
+          ciSignature,
+          bundleSignature,
+          targetDeviceUids,
+          sha256,
+          fileName: safeFilename,
+          downloadUrl,
+          actorId: otaAuth?.user?.id || null,
+          actorEmail: otaAuth?.user?.email || "github-ota-ci",
+          ip,
+        });
+        return sendJson(req, res, r.status, { ...(r.data || { error: r.error }), sizeBytes: rawBuf.length, channel: cleanChannel });
+      }
+      if (req.method === "GET" && pathname.startsWith("/api/v1/ota/download/")) {
+        const expectedKey = String(process.env.VIGIL_OTA_DEPLOY_KEY || "").trim();
+        const suppliedKey = String(req.headers["x-vigil-ota-key"] || "").trim();
+        const keyValid = expectedKey.length > 0 && timingSafeKeyMatch(suppliedKey, expectedKey);
+        const dlAuth = keyValid ? null : authenticateRequest(req);
+        if (!keyValid && !dlAuth) {
+          return sendJson(req, res, 401, { error: "Authentication or X-Vigil-Ota-Key required to download OTA bundles." });
+        }
+        return streamOtaBundleFile(req, res, decodeURIComponent(pathname.slice("/api/v1/ota/download/".length)));
+      }
+      if (req.method === "GET" && pathname === "/api/nvr/ota/public-key") {
+        return sendJson(req, res, 200, { ok: true, publicKeyPem: secrets.ota.publicKeyPem });
+      }
+      if (req.method === "GET" && pathname === "/api/nvr/software/version") {
+        const channel = String(reqUrl.searchParams.get("channel") || req.headers["x-absnet-channel"] || "linux").toLowerCase();
+        const deviceUid = String(reqUrl.searchParams.get("device_uid") || req.headers["x-device-uid"] || "").trim().toUpperCase();
+        const releaseId = String(reqUrl.searchParams.get("release_id") || "").trim();
+        const rel = licensing.resolveOtaReleaseForNvr({ deviceUid, channel, releaseId });
+        if (!rel) {
+          return sendJson(req, res, 200, { ok: true, bundle_ready: false, message: "No OTA bundle published on Vigil Portal yet." });
+        }
+        const nvrDlUrl = rel.download_url?.startsWith("/api/v1/ota/download/")
+          ? `/api/nvr/software/bundle?release_id=${encodeURIComponent(rel.id)}&channel=${encodeURIComponent(channel)}${deviceUid ? `&device_uid=${encodeURIComponent(deviceUid)}` : ""}`
+          : rel.download_url;
+        return sendJson(req, res, 200, {
+          ok: true,
+          bundle_ready: true,
+          source: "vigil-portal",
+          release_id: rel.id,
+          channel: rel.channel || channel,
+          component: rel.component,
+          version: rel.version,
+          commit: rel.commit || rel.version,
+          branch: rel.branch || "main",
+          message: rel.notes || `Vigil NVR release ${rel.version}`,
+          sha256: rel.sha256,
+          signature: rel.bundle_signature || rel.signature,
+          download_url: nvrDlUrl,
+          updated_at: rel.created_at,
+        });
+      }
+      if (req.method === "GET" && pathname === "/api/nvr/software/bundle") {
+        const clientHdr = String(req.headers["x-absnet-client"] || "").trim();
+        const devUid = String(reqUrl.searchParams.get("device_uid") || req.headers["x-device-uid"] || "").trim().toUpperCase();
+        const knownDev = devUid ? store.state.devices.some((d) => d.device_uid === devUid) : false;
+        const dlAuth = (!clientHdr && !knownDev) ? authenticateRequest(req) : null;
+        if (!clientHdr && !knownDev && !dlAuth) {
+          return sendJson(req, res, 401, { error: "NVR client header, device UID, or portal authentication required." });
+        }
+        const releaseId = String(reqUrl.searchParams.get("release_id") || "").trim();
+        const channel = String(reqUrl.searchParams.get("channel") || req.headers["x-absnet-channel"] || "linux").toLowerCase();
+        const rel = licensing.resolveOtaReleaseForNvr({ deviceUid: devUid, channel, releaseId });
+        if (!rel) return sendJson(req, res, 404, { error: "OTA release not found." });
+        const targetFile = rel.file_name || (String(rel.download_url || "").startsWith("/api/v1/ota/download/") ? decodeURIComponent(String(rel.download_url).slice("/api/v1/ota/download/".length)) : "");
+        if (!targetFile) {
+          return sendJson(req, res, 404, { error: "OTA release uses external download URL; no local portal bundle file." });
+        }
+        return streamOtaBundleFile(req, res, targetFile);
+      }
+
       // Parse JSON body when applicable
       let body = {};
       let rawBody = "";
@@ -411,6 +625,34 @@ export async function createVigilPortalApp({
         return sendJson(req, res, 200, { ok: true, triggeredLinkages: triggered.length });
       }
 
+      // Self-Service Registration, Checkout, Verification & Payment Gateway Webhooks
+      if (pathname.startsWith("/api/public/billing/")) {
+        const rl = billingRateLimit(ip);
+        if (!rl.allowed) return sendJson(req, res, 429, { error: "Rate limit exceeded. Try again shortly." });
+      }
+      if (req.method === "POST" && pathname === "/api/public/billing/register") {
+        const r = billing.registerCustomer(body, ip);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+      if (req.method === "POST" && pathname === "/api/public/billing/checkout") {
+        const proto = req.socket?.encrypted || req.headers?.["x-forwarded-proto"] === "https" ? "https" : "http";
+        const originUrl = req.headers.host ? `${proto}://${req.headers.host}` : "";
+        const r = await billing.createCheckoutOrder(body, { originUrl, ip });
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+      if (req.method === "POST" && pathname === "/api/public/billing/verify") {
+        const r = await billing.verifyCheckoutPayment(body, ip);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+      if (req.method === "POST" && pathname === "/api/public/billing/webhook/razorpay") {
+        const r = billing.handleRazorpayWebhook(rawBody, req.headers["x-razorpay-signature"], ip);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+      if (req.method === "POST" && pathname === "/api/public/billing/webhook/stripe") {
+        const r = billing.handleStripeWebhook(rawBody, req.headers["stripe-signature"], ip);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+
       // Legacy hardened NVR/VMS & Hikvision Auto-Bind compatibility routes (/api/nvr/*)
       if (req.method === "POST" && pathname === "/api/nvr/activate") {
         const r = deviceFleet.activateNvrCompat(body, ip);
@@ -427,6 +669,10 @@ export async function createVigilPortalApp({
       if (req.method === "POST" && pathname === "/api/nvr/heartbeat") {
         const r = deviceFleet.heartbeatNvrCompat(body);
         return sendJson(req, res, r.status, r.status === 200 ? r.data : { detail: r.error });
+      }
+      if (req.method === "POST" && pathname === "/api/nvr/sync-license") {
+        const r = deviceFleet.syncNvrLicense(body);
+        return sendJson(req, res, r.status, r.status === 200 ? r.data : { detail: r.error, error: r.error });
       }
       if (req.method === "POST" && pathname === "/api/nvr/backup") {
         const r = deviceFleet.uploadBackupCompat(body);
@@ -454,6 +700,18 @@ export async function createVigilPortalApp({
           cmd.status = body.ok ? "succeeded" : "failed";
           cmd.result = String(body.result || "");
           store.markDirty("device_commands");
+          if (cmd.command_type === "pull_update") {
+            const dev = store.state.devices.find((d) => d.id === cmd.device_id);
+            if (dev) {
+              dev.telemetry_json = {
+                ...(dev.telemetry_json || {}),
+                ota_last_status: cmd.status,
+                ota_last_result: cmd.result,
+                ota_last_at: new Date().toISOString(),
+              };
+              store.markDirty("devices");
+            }
+          }
         }
         return sendJson(req, res, 200, { ok: true });
       }
@@ -535,6 +793,14 @@ export async function createVigilPortalApp({
       }
       if (req.method === "POST" && pathname === "/api/v1/auth/register") {
         const r = iam.startRegistration(body, ip);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+      if (req.method === "POST" && pathname === "/api/v1/auth/forgot-password") {
+        const r = iam.requestPasswordReset({ email: body.email }, ip);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+      if (req.method === "POST" && pathname === "/api/v1/auth/reset-password") {
+        const r = iam.resetPasswordWithOtp({ email: body.email, otp: body.otp, newPassword: body.newPassword || body.new_password }, ip);
         return sendJson(req, res, r.status, r.data || { error: r.error });
       }
       if (req.method === "POST" && pathname === "/api/v1/auth/verify-otp") {
@@ -630,11 +896,34 @@ export async function createVigilPortalApp({
 
       // Devices, Onboarding & Shares
       if (req.method === "GET" && pathname === "/api/v1/devices") {
-        const list = store.filterByScope(store.state.devices, actor, actingOrgHdr).map(deviceFleet.sanitizeDevice);
+        const list = store.filterByScope(store.state.devices, actor, actingOrgHdr).map((d) =>
+          deviceFleet.sanitizeDevice(d, { isUplinkFn: p2p.isNvrUplinkConnected })
+        );
         return sendJson(req, res, 200, { devices: list });
       }
       if (req.method === "POST" && pathname === "/api/v1/devices") {
         const r = deviceFleet.registerDeviceManual(actor, { ...body, orgId: body.orgId || actingOrgHdr }, ip);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+      if (req.method === "GET" && pathname === "/api/v1/sites") {
+        const r = deviceFleet.listSites(actor, actingOrgHdr);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+      if (req.method === "POST" && pathname === "/api/v1/sites") {
+        const r = deviceFleet.createSite(actor, { ...body, orgId: body.orgId || actingOrgHdr }, ip);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+      if (req.method === "POST" && pathname === "/api/v1/devices/assign-site") {
+        const r = deviceFleet.assignDeviceSite(actor, body, ip);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+      if (req.method === "GET" && pathname.startsWith("/api/v1/devices/") && pathname.endsWith("/details")) {
+        const idOrUid = decodeURIComponent(pathname.slice("/api/v1/devices/".length, -"/details".length));
+        const r = deviceFleet.getDeviceDetails(actor, idOrUid, { isUplinkFn: p2p.isNvrUplinkConnected });
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+      if (req.method === "POST" && pathname === "/api/v1/devices/command") {
+        const r = deviceFleet.dispatchDeviceCommand(actor, body, ip);
         return sendJson(req, res, r.status, r.data || { error: r.error });
       }
       if (req.method === "POST" && pathname === "/api/v1/devices/pairing-token") {
@@ -714,6 +1003,15 @@ export async function createVigilPortalApp({
         const r = licensing.grantOrUpdateLicense(actor, body, ip);
         return sendJson(req, res, r.status, r.data || { error: r.error });
       }
+      const mLicStatus = pathname.match(/^\/api\/v1\/licenses\/([^/]+)\/status$/);
+      if (req.method === "POST" && mLicStatus) {
+        const r = licensing.setLicenseStatus(actor, decodeURIComponent(mLicStatus[1]), body, ip);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+      if (req.method === "POST" && pathname === "/api/v1/licensing/provision-hardware-nvr") {
+        const r = licensing.provisionHardwareNvr(actor, { ...body, orgId: body.orgId || actingOrgHdr }, ip);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
       if (req.method === "GET" && pathname === "/api/v1/licenses/offline-keys") {
         const list = store.filterByScope(store.state.offline_keys, actor, actingOrgHdr);
         return sendJson(req, res, 200, { keys: list });
@@ -729,12 +1027,173 @@ export async function createVigilPortalApp({
           return sendJson(req, res, 400, { valid: false, error: err.message });
         }
       }
+      if (req.method === "GET" && pathname === "/api/v1/billing/config") {
+        const r = billing.getAdminConfig(actor);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+      if (req.method === "PUT" && pathname === "/api/v1/billing/config") {
+        const r = billing.updateAdminConfig(actor, body, ip);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+      if (req.method === "POST" && pathname === "/api/v1/billing/test-email") {
+        if (!["super_admin", "partner_admin"].includes(actor.role)) {
+          return sendJson(req, res, 403, { error: "Admin role required to send test emails." });
+        }
+        const targetTo = String(body.to || actor.email || "").trim();
+        if (!targetTo || !targetTo.includes("@")) {
+          return sendJson(req, res, 400, { error: "Valid recipient email address is required." });
+        }
+        try {
+          const mailRes = await mailer.sendMail({
+            to: targetTo,
+            subject: String(body.subject || "Vigil Portal SMTP Test Email").slice(0, 140),
+            text: String(body.text || `SMTP verification email triggered from Vigil Portal Console by ${actor.email} at ${new Date().toISOString()}.`),
+          });
+          if (!mailRes.sent) {
+            return sendJson(req, res, 400, { error: mailRes.reason || "SMTP is not configured. Save SMTP host, port, and sender email first." });
+          }
+          appendAuditEntry(store, {
+            orgId: actor.org_id,
+            actorUserId: actor.id,
+            actorEmail: actor.email,
+            actorIp: ip,
+            action: "smtp_test_email",
+            targetRef: targetTo,
+            outcome: "success",
+          });
+          return sendJson(req, res, 200, { ok: true, to: targetTo, messageId: mailRes.messageId || "" });
+        } catch (err) {
+          return sendJson(req, res, 502, { error: `SMTP delivery failed: ${err.message}` });
+        }
+      }
+      if (req.method === "GET" && pathname === "/api/v1/billing/plans") {
+        const r = billing.listAllPlans(actor);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+      if (req.method === "POST" && pathname === "/api/v1/billing/plans") {
+        const r = billing.upsertPlan(actor, body, ip);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+      if (req.method === "DELETE" && pathname.startsWith("/api/v1/billing/plans/")) {
+        const pid = decodeURIComponent(pathname.slice("/api/v1/billing/plans/".length));
+        const r = billing.deletePlan(actor, pid, ip);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+      if (req.method === "GET" && pathname === "/api/v1/billing/slabs") {
+        const r = billing.listChannelSlabs(actor);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+      if (req.method === "POST" && pathname === "/api/v1/billing/slabs") {
+        const r = billing.upsertChannelSlab(actor, body, ip);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+      if (req.method === "DELETE" && pathname.startsWith("/api/v1/billing/slabs/")) {
+        const sid = decodeURIComponent(pathname.slice("/api/v1/billing/slabs/".length));
+        const r = billing.deleteChannelSlab(actor, sid, ip);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+      if (req.method === "GET" && pathname === "/api/v1/billing/registrations") {
+        const r = billing.listCustomerRegistrations(actor, actingOrgHdr);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+      const mRegLink = pathname.match(/^\/api\/v1\/billing\/registrations\/([^/]+)\/send-payment-link$/);
+      if (req.method === "POST" && mRegLink) {
+        const originUrl = req.headers.origin || `http${req.socket?.encrypted ? "s" : ""}://${req.headers.host || "localhost"}`;
+        const r = await billing.sendRegistrationPaymentLink(actor, decodeURIComponent(mRegLink[1]), { originUrl }, ip);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+      if (req.method === "POST" && pathname === "/api/v1/notifications/run-checks") {
+        if (!["super_admin", "partner_admin"].includes(actor.role)) {
+          return sendJson(req, res, 403, { error: "Admin role required to trigger notification sweeps." });
+        }
+        const originUrl = req.headers.origin || `http${req.socket?.encrypted ? "s" : ""}://${req.headers.host || "localhost"}`;
+        const summary = await monitor.runAllChecks({ originUrl, actor, ip });
+        return sendJson(req, res, 200, { ok: true, ...summary });
+      }
+      if (req.method === "GET" && pathname === "/api/v1/billing/orders") {
+        const r = billing.listOrders(actor, actingOrgHdr);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
       if (req.method === "GET" && pathname === "/api/v1/ota/releases") {
         return sendJson(req, res, 200, { releases: store.state.ota_releases, otaPublicKeyPem: secrets.ota.publicKeyPem });
       }
       if (req.method === "POST" && pathname === "/api/v1/ota/releases") {
         const r = licensing.publishOtaRelease(actor, body, ip);
         return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+      if (req.method === "POST" && pathname === "/api/v1/ota/pin") {
+        const uids = Array.isArray(body.deviceUids) ? body.deviceUids : (body.deviceUid ? [body.deviceUid] : []);
+        const r = licensing.pinOtaReleaseToDevices(actor, {
+          releaseId: body.releaseId || "",
+          deviceUids: uids,
+          clear: Boolean(body.clear || !body.releaseId),
+        }, ip);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+      if (req.method === "POST" && pathname === "/api/v1/ota/push") {
+        if (!["super_admin", "partner_admin"].includes(actor.role)) {
+          return sendJson(req, res, 403, { error: "Admin or Partner role required to push OTA updates." });
+        }
+        const reqRelId = String(body.releaseId || "").trim();
+        const rel = reqRelId
+          ? store.state.ota_releases.find((x) => x.id === reqRelId)
+          : store.state.ota_releases.find((x) => String(x.component || "") !== "mobile");
+        if (!rel) return sendJson(req, res, 404, { error: "OTA release not found." });
+
+        const reqUids = Array.isArray(body.deviceUids)
+          ? body.deviceUids.map((u) => String(u || "").trim().toUpperCase()).filter(Boolean)
+          : (body.deviceUid ? [String(body.deviceUid).trim().toUpperCase()] : []);
+        const targetDevs = store.state.devices.filter((d) => {
+          if (d.device_category !== "nvr" || !store.assertRecordScope(d, actor)) return false;
+          if (reqUids.length) return reqUids.includes(d.device_uid);
+          if (body.allOnline) return Boolean(d.online || p2p.isNvrUplinkConnected(d.device_uid));
+          return false;
+        });
+        if (!targetDevs.length) {
+          return sendJson(req, res, 404, { error: "No matching online/selected NVR devices found in authorized scope." });
+        }
+
+        const results = [];
+        for (const dev of targetDevs) {
+          if (body.pinRelease !== false) {
+            dev.telemetry_json = {
+              ...(dev.telemetry_json || {}),
+              target_ota_release_id: rel.id,
+              target_ota_pinned_at: new Date().toISOString(),
+              ota_last_status: "queued",
+              ota_last_result: `Queued ${rel.version}`,
+            };
+          }
+          const nvrDlUrl = rel.download_url?.startsWith("/api/v1/ota/download/")
+            ? `/api/nvr/software/bundle?release_id=${encodeURIComponent(rel.id)}&device_uid=${encodeURIComponent(dev.device_uid)}`
+            : rel.download_url;
+          const cmdRes = deviceFleet.dispatchDeviceCommand(actor, {
+            deviceId: dev.id,
+            commandType: "pull_update",
+            payload: {
+              release_id: rel.id,
+              channel: rel.channel || "all",
+              component: rel.component,
+              version: rel.version,
+              commit: rel.commit || rel.version,
+              branch: rel.branch || "main",
+              sha256: rel.sha256,
+              signature: rel.bundle_signature || rel.signature,
+              download_url: nvrDlUrl,
+            },
+          }, ip);
+          if (cmdRes.status === 201) {
+            results.push({ deviceUid: dev.device_uid, commandId: cmdRes.data.command.id, status: "queued" });
+          }
+        }
+        store.markDirty("devices");
+        return sendJson(req, res, 200, {
+          ok: true,
+          releaseId: rel.id,
+          version: rel.version,
+          queuedCount: results.length,
+          targets: results,
+        });
       }
 
       // P2P Zero-VPN Stream Tickets
@@ -864,6 +1323,8 @@ export async function createVigilPortalApp({
   attachUpgrade(httpServer);
   attachUpgrade(httpsServer);
 
+  let monitorTimer = null;
+
   async function start() {
     await Promise.all([
       new Promise((r) => httpServer.listen(httpPort, host, r)),
@@ -878,14 +1339,28 @@ export async function createVigilPortalApp({
       ]);
       gwPorts = { isupCmsPort: isupRes.cmsPort, isupAmsPort: isupRes.amsPort, stunPort: stunBound, sipPort: sipBound };
     }
+    const boundHttpsPort = httpsServer.address().port;
+    const publicHost = String(process.env.VIGIL_PUBLIC_HOST || "").trim();
+    const publicBase = String(process.env.VIGIL_PUBLIC_URL || "").trim()
+      || (publicHost ? `https://${publicHost}` : `https://${gatewayHost === "0.0.0.0" ? "localhost" : gatewayHost}:${boundHttpsPort}`);
+    if (!monitorTimer) {
+      monitorTimer = setInterval(() => {
+        monitor.runAllChecks({ originUrl: publicBase }).catch(() => {});
+      }, 15 * 60_000);
+      monitorTimer.unref?.();
+    }
     return {
       httpPort: httpServer.address().port,
-      httpsPort: httpsServer.address().port,
+      httpsPort: boundHttpsPort,
       ...gwPorts,
     };
   }
 
   async function stop() {
+    if (monitorTimer) {
+      clearInterval(monitorTimer);
+      monitorTimer = null;
+    }
     p2p.stopStunServer();
     vdpSip.stop();
     isupGateway.stop();
@@ -899,7 +1374,7 @@ export async function createVigilPortalApp({
   return {
     start,
     stop,
-    services: { store, secrets, vault, iam, licensing, deviceFleet, accessControl, attendance, p2p, isupGateway, vdpSip, artemis, mysql },
+    services: { store, secrets, vault, iam, licensing, billing, mailer, monitor, deviceFleet, accessControl, attendance, p2p, isupGateway, vdpSip, artemis, mysql },
   };
 }
 
