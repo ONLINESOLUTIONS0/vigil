@@ -1125,7 +1125,9 @@ function renderLandingProfile(profile = state.publicProfile) {
       const waDigits = String(p.whatsapp_number).replace(/[^\d]/g, "");
       if (waDigits) addLink(`WhatsApp: ${p.whatsapp_number}`, `https://wa.me/${waDigits}`, "btn secondary", true);
     }
-    if (p.website) addLink(`Portal: ${p.website.replace(/^https?:\/\//i, "")}`, p.website, "btn secondary", true);
+    if (p.website && /^https?:\/\//i.test(String(p.website).trim())) {
+      addLink(`Portal: ${p.website.replace(/^https?:\/\//i, "")}`, String(p.website).trim(), "btn secondary", true);
+    }
     const signInBtn = document.createElement("button");
     signInBtn.type = "button";
     signInBtn.className = actWrap.children.length ? "btn secondary" : "btn primary";

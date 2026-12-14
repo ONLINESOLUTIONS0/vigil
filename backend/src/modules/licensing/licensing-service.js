@@ -18,18 +18,30 @@ function normalizeVmsChannels(raw, fallback = 32) {
   return Number.isFinite(parsed) && parsed >= 1 ? Math.min(256, parsed) : fallback;
 }
 
+export function isLicenseEffectiveActive(lic) {
+  if (!lic) return false;
+  if (String(lic.status || "").toLowerCase() !== "active") return false;
+  const exp = String(lic.expires_at || "").trim();
+  if (!exp || exp.startsWith("2099")) return true;
+  const ts = Date.parse(exp.includes("T") ? exp : `${exp.replace(" ", "T")}Z`);
+  return !Number.isFinite(ts) || Date.now() <= ts;
+}
+
 export function createLicensingService({ store, secrets }) {
   function issueOnlineLicenseJwt(device, orgName = "") {
     const lic = store.state.licenses.find((l) => l.device_id === device.id && l.license_mode === "online_jwt") || {
-      plan_code: "1y",
-      entitlements_json: { vms_channels: 32, acs_doors: 4, vdp_stations: 2, attendance_terminals: 2, cloud_relay_gb: 25 },
-      status: "active",
-      expires_at: new Date(Date.now() + 365 * 86400_000).toISOString(),
+      plan_code: "trial",
+      entitlements_json: { vms_channels: 0, acs_doors: 0, vdp_stations: 0, attendance_terminals: 0, cloud_relay_gb: 0 },
+      status: "inactive",
+      expires_at: new Date().toISOString(),
     };
     const isLifetime = lic.plan_code === "lifetime" || Boolean(lic.expires_at && String(lic.expires_at).startsWith("2099"));
+    const effStatus = String(lic.status || "").toLowerCase() === "active" && !isLicenseEffectiveActive(lic)
+      ? "expired"
+      : String(lic.status || "inactive").toLowerCase();
     const expDateStr = isLifetime
       ? LIFETIME_EXP
-      : new Date(lic.expires_at || Date.now() + 365 * 86400_000).toISOString().replace("T", " ").slice(0, 19);
+      : new Date(lic.expires_at || Date.now()).toISOString().replace("T", " ").slice(0, 19);
     const graceHours = 720;
     const graceExpSec = Math.floor(Date.now() / 1000) + graceHours * 3600;
     const licExpSec = isLifetime ? graceExpSec : Math.min(graceExpSec, Math.floor(Date.parse(lic.expires_at || Date.now()) / 1000));
@@ -44,16 +56,16 @@ export function createLicensingService({ store, secrets }) {
         device_uid: device.device_uid,
         org_id: device.org_id,
         company_name: orgName,
-        site_name: device.site_name || device.device_uid,
+        site_name: device.telemetry_json?.site_name || device.site_name || device.device_uid,
         vpn_enabled: device.uplink_mode === "p2p" || device.uplink_mode === "isup5",
         allowed_subnets: Array.isArray(device.allowed_subnets) ? device.allowed_subnets : [],
         hardware_id: device.hardware_id || "",
-        channel_limit: Number(entitlements.vms_channels || 32),
+        channel_limit: Number(entitlements.vms_channels ?? 32),
         entitlements,
         plan_type: lic.plan_code,
         is_lifetime: isLifetime,
         ...(lic.trial_override ? { trial_override: true } : {}),
-        license_status: lic.status,
+        license_status: effStatus,
         license_expires_at: expDateStr,
         offline_grace_hours: graceHours,
         exp: Math.max(Math.floor(Date.now() / 1000) + 300, licExpSec),
@@ -152,6 +164,17 @@ export function createLicensingService({ store, secrets }) {
     if (!["super_admin", "partner_admin"].includes(actor.role)) {
       return { status: 403, error: "Admin/Partner role required to generate offline keys." };
     }
+    const targetOrg = orgId || actor.org_id;
+    if (!store.assertRecordScope({ org_id: targetOrg }, actor)) {
+      return { status: 403, error: "Cross-tenant offline license key issuance denied." };
+    }
+    const cleanUid = String(deviceUid || "").trim().toUpperCase();
+    if (cleanUid) {
+      const targetDev = store.state.devices.find((d) => d.device_uid === cleanUid);
+      if (targetDev && !store.assertRecordScope(targetDev, actor)) {
+        return { status: 403, error: "Target device is outside your authorized scope." };
+      }
+    }
     const cleanHw = String(hardwareId || "").trim();
     if (cleanHw.length < 16) {
       return { status: 400, error: "Valid hardware_id (>=16 hex chars) is mandatory for offline key locking." };
@@ -192,8 +215,8 @@ export function createLicensingService({ store, secrets }) {
     const keyRec = {
       id: crypto.randomUUID(),
       jti,
-      org_id: orgId || actor.org_id,
-      device_uid: deviceUid,
+      org_id: targetOrg,
+      device_uid: cleanUid,
       hardware_id: cleanHw,
       plan_code: cleanPlan,
       entitlements_json: nextEnt,

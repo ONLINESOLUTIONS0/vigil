@@ -3,6 +3,7 @@ import dgram from "node:dgram";
 import { appendAuditEntry } from "../../security/audit-chain.js";
 import { sha256Hex } from "../../security/crypto-vault.js";
 import { signRs256Jwt, verifyRs256Jwt } from "../../security/jwt-authority.js";
+import { isLicenseEffectiveActive } from "../licensing/licensing-service.js";
 
 const STUN_MAGIC_COOKIE = 0x2112a442;
 const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
@@ -41,8 +42,9 @@ export function createP2pService({ store, secrets, deviceFleet, stunHost = "127.
       return { status: 403, error: `Permission '${permKey}' denied for this device.` };
     }
     const lic = store.state.licenses.find((l) => l.device_id === dev.id && l.license_mode === "online_jwt");
-    if (lic && lic.status !== "active") {
-      return { status: 403, error: `Device license is ${lic.status}.` };
+    if (lic && !isLicenseEffectiveActive(lic)) {
+      const st = String(lic.status || "").toLowerCase() === "active" ? "expired" : lic.status;
+      return { status: 403, error: `Device license is ${st}.` };
     }
     if (dev.stream_enc_hash && sha256Hex(String(verificationCode || "")) !== dev.stream_enc_hash) {
       return { status: 403, error: "Invalid device stream encryption verification code." };
@@ -187,9 +189,9 @@ export function createP2pService({ store, secrets, deviceFleet, stunHost = "127.
     return encodeWsFrame(0x1, Buffer.from(String(text), "utf8"));
   }
 
-  function readWsFrames(buf, onFrame, onError) {
-    const MAX_FRAME = 16 * 1024 * 1024;
+  function readWsFrames(buf, onFrame, onError, maxFrameBytes = 16 * 1024 * 1024, fragState = { opcode: 0, chunks: [] }) {
     while (buf.length >= 2) {
+      const fin = Boolean(buf[0] & 0x80);
       const opcode = buf[0] & 0x0f;
       const masked = Boolean(buf[1] & 0x80);
       let len = buf[1] & 0x7f;
@@ -201,12 +203,16 @@ export function createP2pService({ store, secrets, deviceFleet, stunHost = "127.
       } else if (len === 127) {
         if (buf.length < 10) break;
         const bigLen = buf.readBigUInt64BE(2);
-        if (bigLen > BigInt(MAX_FRAME)) {
+        if (bigLen > BigInt(maxFrameBytes)) {
           onError(new Error("Frame too large"));
           return Buffer.alloc(0);
         }
         len = Number(bigLen);
         offset = 10;
+      }
+      if (len > maxFrameBytes) {
+        onError(new Error("Frame too large"));
+        return Buffer.alloc(0);
       }
       const need = offset + (masked ? 4 : 0) + len;
       if (buf.length < need) break;
@@ -216,7 +222,37 @@ export function createP2pService({ store, secrets, deviceFleet, stunHost = "127.
       if (mask) {
         for (let i = 0; i < payload.length; i++) payload[i] ^= mask[i % 4];
       }
-      onFrame(opcode, payload);
+      if (opcode >= 0x8) {
+        onFrame(opcode, payload);
+        continue;
+      }
+      if (opcode !== 0x0) {
+        if (!fin) {
+          fragState.opcode = opcode;
+          fragState.chunks = [payload];
+          continue;
+        }
+        fragState.opcode = 0;
+        fragState.chunks = [];
+        onFrame(opcode, payload);
+      } else {
+        if (!fragState.opcode) continue;
+        fragState.chunks.push(payload);
+        const total = fragState.chunks.reduce((s, c) => s + c.length, 0);
+        if (total > maxFrameBytes) {
+          fragState.opcode = 0;
+          fragState.chunks = [];
+          onError(new Error("Fragmented frame too large"));
+          return Buffer.alloc(0);
+        }
+        if (fin) {
+          const assembled = Buffer.concat(fragState.chunks);
+          const fullOp = fragState.opcode;
+          fragState.opcode = 0;
+          fragState.chunks = [];
+          onFrame(fullOp, assembled);
+        }
+      }
     }
     return buf;
   }
@@ -244,6 +280,9 @@ export function createP2pService({ store, secrets, deviceFleet, stunHost = "127.
     const up = nvrUplinks.get(key);
     if (!up || up.socket.destroyed) {
       return Promise.reject(new Error(`NVR ${key} is not connected to Vigil Cloud relay uplink.`));
+    }
+    if (up.pending.size >= 128) {
+      return Promise.reject(new Error("NVR relay queue saturated; try again shortly."));
     }
     const reqId = crypto.randomUUID();
     return new Promise((resolve, reject) => {
@@ -295,6 +334,7 @@ export function createP2pService({ store, secrets, deviceFleet, stunHost = "127.
       orgId: dev.org_id,
       acl,
       expiresAt: now + 15 * 60_000,
+      maxExpiresAt: now + 6 * 3600_000,
     });
     return rsid;
   }
@@ -302,11 +342,17 @@ export function createP2pService({ store, secrets, deviceFleet, stunHost = "127.
   function resolveRelaySession(rsid) {
     const sess = relaySessions.get(String(rsid || "").trim());
     if (!sess) return null;
-    if (Date.now() > sess.expiresAt) {
+    const now = Date.now();
+    if (now > sess.expiresAt || (sess.maxExpiresAt && now > sess.maxExpiresAt)) {
       relaySessions.delete(sess.rsid);
       return null;
     }
-    sess.expiresAt = Date.now() + 15 * 60_000;
+    const liveUser = store.state.portal_users.find((u) => u.id === sess.user?.id);
+    if (!liveUser || liveUser.status !== "active") {
+      relaySessions.delete(sess.rsid);
+      return null;
+    }
+    sess.expiresAt = Math.min(sess.maxExpiresAt || (now + 6 * 3600_000), now + 15 * 60_000);
     return sess;
   }
 
@@ -479,7 +525,7 @@ export function createP2pService({ store, secrets, deviceFleet, stunHost = "127.
         prev.pending.clear();
         try { prev.socket.destroy(); } catch {}
       }
-      const uplink = { socket, claims, devUid, connectedAt: Date.now(), pending: new Map() };
+      const uplink = { socket, claims, devUid, connectedAt: Date.now(), lastRxAt: Date.now(), pending: new Map() };
       nvrUplinks.set(devUid, uplink);
       const dev = store.state.devices.find((d) => d.device_uid === devUid);
       if (dev) {
@@ -488,12 +534,32 @@ export function createP2pService({ store, secrets, deviceFleet, stunHost = "127.
         store.markDirty("devices");
       }
 
+      const fragState = { opcode: 0, chunks: [] };
       let buf = Buffer.alloc(0);
+      const uplinkWatchdog = setInterval(() => {
+        if (socket.destroyed || nvrUplinks.get(devUid) !== uplink) {
+          clearInterval(uplinkWatchdog);
+          return;
+        }
+        if (Date.now() - uplink.lastRxAt > 90_000) {
+          try { socket.destroy(); } catch {}
+          return;
+        }
+        try { socket.write(encodeWsFrame(0x9, Buffer.from("vp-ka"))); } catch {}
+      }, 30_000);
+      uplinkWatchdog.unref?.();
+
       socket.on("data", (chunk) => {
+        uplink.lastRxAt = Date.now();
+        if (buf.length + chunk.length > 18 * 1024 * 1024) {
+          try { socket.destroy(); } catch {}
+          return;
+        }
         buf = Buffer.concat([buf, chunk]);
         buf = readWsFrames(
           buf,
           (opcode, payload) => {
+            if (opcode === 0xA) return;
             if (opcode === 0x8) {
               socket.end();
               return;
@@ -523,11 +589,21 @@ export function createP2pService({ store, secrets, deviceFleet, stunHost = "127.
               } catch {}
             }
           },
-          () => { try { socket.destroy(); } catch {} }
+          () => { try { socket.destroy(); } catch {} },
+          16 * 1024 * 1024,
+          fragState
         );
       });
       const cleanupUplink = () => {
-        if (nvrUplinks.get(devUid) === uplink) nvrUplinks.delete(devUid);
+        clearInterval(uplinkWatchdog);
+        if (nvrUplinks.get(devUid) === uplink) {
+          nvrUplinks.delete(devUid);
+          const d = store.state.devices.find((x) => x.device_uid === devUid);
+          if (d && d.online) {
+            d.online = false;
+            store.markDirty("devices");
+          }
+        }
         for (const p of uplink.pending.values()) {
           clearTimeout(p.timer);
           p.reject(new Error("NVR uplink disconnected"));
@@ -544,8 +620,13 @@ export function createP2pService({ store, secrets, deviceFleet, stunHost = "127.
     const peer = { socket, claims };
     signalingRooms.get(roomId).add(peer);
 
+    const sigFrag = { opcode: 0, chunks: [] };
     let buf = Buffer.alloc(0);
     socket.on("data", (chunk) => {
+      if (buf.length + chunk.length > 128 * 1024) {
+        try { socket.destroy(); } catch {}
+        return;
+      }
       buf = Buffer.concat([buf, chunk]);
       buf = readWsFrames(
         buf,
@@ -569,7 +650,9 @@ export function createP2pService({ store, secrets, deviceFleet, stunHost = "127.
             }
           }
         },
-        () => { try { socket.destroy(); } catch {} }
+        () => { try { socket.destroy(); } catch {} },
+        64 * 1024,
+        sigFrag
       );
     });
 

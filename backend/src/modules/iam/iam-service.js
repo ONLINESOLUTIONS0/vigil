@@ -119,7 +119,9 @@ export function createIamService({ store, secrets, sendOtpHook = null }) {
       attempts: 0,
       expires_at: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
     });
+    store.markDirty("organizations");
     store.markDirty("portal_users");
+    store.markDirty("otp_challenges");
 
     if (sendOtpHook) Promise.resolve(sendOtpHook(cleanEmail, otpCode)).catch(() => {});
     appendAuditEntry(store, {
@@ -167,6 +169,7 @@ export function createIamService({ store, secrets, sendOtpHook = null }) {
     user.status = "active";
     store.state.otp_challenges = store.state.otp_challenges.filter((c) => c.id !== challenge.id);
     store.markDirty("portal_users");
+    store.markDirty("otp_challenges");
 
     appendAuditEntry(store, {
       orgId: user.org_id,
@@ -215,11 +218,10 @@ export function createIamService({ store, secrets, sendOtpHook = null }) {
       return { status: 401, error: "Invalid email or password." };
     }
 
-    user.failed_attempts = 0;
-    user.locked_until = null;
-
     if (user.mfa_enabled) {
       if (!totpCode) {
+        user.failed_attempts = 0;
+        user.locked_until = null;
         const challengeToken = signRs256Jwt(
           { iss: "vigil-portal", typ: "mfa_challenge", sub: user.id },
           secrets.jwt.privateKeyPem,
@@ -231,11 +233,19 @@ export function createIamService({ store, secrets, sendOtpHook = null }) {
       const secret = store.vault.decryptSecret(user.mfa_secret_enc);
       const step = verifyTotpCode(secret, totpCode);
       if (step < 0 || step <= Number(user.mfa_last_step ?? -1)) {
+        user.failed_attempts = Number(user.failed_attempts || 0) + 1;
+        if (user.failed_attempts >= 5) {
+          user.locked_until = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+        }
+        store.markDirty("portal_users");
         appendAuditEntry(store, { orgId: user.org_id, actorUserId: user.id, actorEmail: user.email, actorIp: ip, action: "mfa_login", outcome: "denied" });
         return { status: 401, error: "Invalid or already-used TOTP code." };
       }
       user.mfa_last_step = step;
     }
+
+    user.failed_attempts = 0;
+    user.locked_until = null;
 
     store.markDirty("portal_users");
     const tokens = issueSessionTokens(user, deviceLabel);
@@ -262,12 +272,22 @@ export function createIamService({ store, secrets, sendOtpHook = null }) {
     if (!user || !user.mfa_enabled || user.status !== "active") {
       return { status: 401, error: "MFA account not available." };
     }
+    if (user.locked_until && Date.now() < Date.parse(user.locked_until)) {
+      return { status: 423, error: "Account temporarily locked after repeated MFA failures. Try later." };
+    }
     const secret = store.vault.decryptSecret(user.mfa_secret_enc);
     const step = verifyTotpCode(secret, totpCode);
     if (step < 0 || step <= Number(user.mfa_last_step ?? -1)) {
+      user.failed_attempts = Number(user.failed_attempts || 0) + 1;
+      if (user.failed_attempts >= 5) {
+        user.locked_until = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+      }
+      store.markDirty("portal_users");
       appendAuditEntry(store, { orgId: user.org_id, actorUserId: user.id, actorEmail: user.email, actorIp: ip, action: "mfa_challenge", outcome: "denied" });
       return { status: 401, error: "Invalid or already-used TOTP code." };
     }
+    user.failed_attempts = 0;
+    user.locked_until = null;
     user.mfa_last_step = step;
     store.markDirty("portal_users");
     const tokens = issueSessionTokens(user, deviceLabel);
@@ -369,6 +389,7 @@ export function createIamService({ store, secrets, sendOtpHook = null }) {
       if (rt.user_id === user.id && !rt.revoked_at) rt.revoked_at = new Date().toISOString();
     }
     store.markDirty("portal_users");
+    store.markDirty("refresh_tokens");
     store.clearInitialPasswordFile();
     appendAuditEntry(store, { orgId: user.org_id, actorUserId: user.id, actorEmail: user.email, actorIp: ip, action: "password_rotated", outcome: "success" });
     return { status: 200, data: { ok: true, mustChangePassword: false } };
@@ -406,9 +427,16 @@ export function createIamService({ store, secrets, sendOtpHook = null }) {
     if (!["super_admin", "partner_admin", "org_owner"].includes(actor.role)) {
       return { status: 403, error: "Only owners/admins can create users." };
     }
-    if (role === "super_admin" && actor.role !== "super_admin") {
-      return { status: 403, error: "Cannot elevate to super_admin." };
+    const cleanRole = String(role || "operator").trim().toLowerCase();
+    const allowedRoles = actor.role === "super_admin"
+      ? ["super_admin", "partner_admin", "org_owner", "operator", "viewer"]
+      : (actor.role === "partner_admin"
+          ? ["partner_admin", "org_owner", "operator", "viewer"]
+          : ["org_owner", "operator", "viewer"]);
+    if (!allowedRoles.includes(cleanRole)) {
+      return { status: 403, error: `Cannot assign role '${cleanRole}' with your privilege level.` };
     }
+    role = cleanRole;
     const cleanEmail = String(email || "").trim().toLowerCase();
     if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
       return { status: 400, error: "Valid email required." };

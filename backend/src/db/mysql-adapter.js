@@ -250,7 +250,7 @@ export async function createMysqlAdapter({
         await conn.execute(
           `INSERT INTO portal_users (id, org_id, email, full_name, password_hash, role, mfa_enabled, mfa_secret_enc, mfa_pending_secret_enc, mfa_last_step, must_change_password, failed_attempts, locked_until, status, created_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-           ON DUPLICATE KEY UPDATE password_hash=VALUES(password_hash), role=VALUES(role), mfa_enabled=VALUES(mfa_enabled), mfa_secret_enc=VALUES(mfa_secret_enc), mfa_pending_secret_enc=VALUES(mfa_pending_secret_enc), mfa_last_step=VALUES(mfa_last_step), must_change_password=VALUES(must_change_password), failed_attempts=VALUES(failed_attempts), locked_until=VALUES(locked_until), status=VALUES(status)`,
+           ON DUPLICATE KEY UPDATE org_id=VALUES(org_id), password_hash=VALUES(password_hash), role=VALUES(role), mfa_enabled=VALUES(mfa_enabled), mfa_secret_enc=VALUES(mfa_secret_enc), mfa_pending_secret_enc=VALUES(mfa_pending_secret_enc), mfa_last_step=VALUES(mfa_last_step), must_change_password=VALUES(must_change_password), failed_attempts=VALUES(failed_attempts), locked_until=VALUES(locked_until), status=VALUES(status)`,
           [
             r.id, r.org_id, r.email, r.full_name, r.password_hash, r.role,
             r.mfa_enabled ? 1 : 0, r.mfa_secret_enc || "", r.mfa_pending_secret_enc || "", Number(r.mfa_last_step ?? -1),
@@ -312,7 +312,7 @@ export async function createMysqlAdapter({
       } else if (tableName === "licenses") {
         await conn.execute(
           `INSERT INTO licenses (id, org_id, device_id, license_mode, plan_code, entitlements_json, hardware_id_lock, status, expires_at, issued_by, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE plan_code=VALUES(plan_code), entitlements_json=VALUES(entitlements_json), status=VALUES(status), expires_at=VALUES(expires_at)`,
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE org_id=VALUES(org_id), plan_code=VALUES(plan_code), entitlements_json=VALUES(entitlements_json), hardware_id_lock=VALUES(hardware_id_lock), status=VALUES(status), expires_at=VALUES(expires_at)`,
           [r.id, r.org_id, r.device_id ?? null, r.license_mode, r.plan_code, JSON.stringify(r.entitlements_json || {}), r.hardware_id_lock || "", r.status, toMysqlDt(r.expires_at), r.issued_by ?? null, toMysqlDt(r.created_at)]
         );
       } else if (tableName === "offline_keys") {
@@ -422,6 +422,7 @@ export async function createMysqlAdapter({
         await conn.commit();
       } catch (err) {
         try { await conn.rollback(); } catch {}
+        for (const t of toFlush) pendingTables.add(t);
         console.error("[Vigil MySQL Sync Error]", err.message);
       } finally {
         conn.release();

@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { appendAuditEntry } from "../../security/audit-chain.js";
 import { sha256Hex, timingSafeEqualStr } from "../../security/crypto-vault.js";
 import { signRs256Jwt } from "../../security/jwt-authority.js";
+import { isLicenseEffectiveActive } from "../licensing/licensing-service.js";
 
 const VALID_CATEGORIES = new Set([
   "nvr",
@@ -143,6 +144,7 @@ export function createDeviceFleetService({ store, licensing, secrets = null, onD
       created_at: new Date().toISOString(),
     });
     store.markDirty("devices");
+    store.markDirty("licenses");
     appendAuditEntry(store, { orgId: targetOrg, actorUserId: actor.id, actorEmail: actor.email, actorIp: ip, action: "device_register", targetRef: cleanUid, outcome: "success" });
     return { status: 201, data: { ok: true, device: sanitizeDevice(dev) } };
   }
@@ -393,16 +395,17 @@ export function createDeviceFleetService({ store, licensing, secrets = null, onD
 
   function buildLicensePayloadFields(dev, lic, org) {
     const entitlements = lic?.entitlements_json || { vms_channels: 32 };
+    const effStatus = lic ? (isLicenseEffectiveActive(lic) ? "active" : (String(lic.status || "").toLowerCase() === "active" ? "expired" : lic.status)) : "inactive";
     return {
       customer_id: 1,
       company_name: org?.name || "Vigil Organization",
       site_name: dev.telemetry_json?.site_name || org?.name || dev.device_uid,
       vpn_enabled: false,
       site_gateways: [],
-      channel_limit: Number(entitlements.vms_channels || 32),
+      channel_limit: Number(entitlements.vms_channels ?? 32),
       plan_type: lic?.plan_code || "1y",
       is_lifetime: lic?.plan_code === "lifetime",
-      license_status: lic?.status || "active",
+      license_status: effStatus,
       license_expires_at: lic?.expires_at ? String(lic.expires_at).replace("T", " ").slice(0, 19) : "",
       offline_grace_hours: 720,
       license_jwt: licensing.issueOnlineLicenseJwt(dev, org?.name || ""),
@@ -456,13 +459,16 @@ export function createDeviceFleetService({ store, licensing, secrets = null, onD
     if (!pRec || Date.now() > Date.parse(pRec.expires_at)) {
       return { status: 401, error: "Invalid, expired, or already-used pairing code." };
     }
-    if (token && sha256Hex(token) !== pRec.claim_token_hash) {
+    if (pRec.claim_token_hash && token && sha256Hex(token) !== pRec.claim_token_hash) {
       return { status: 401, error: "Claim token mismatch." };
+    }
+    const hwId = String(hardware_id || "").trim();
+    if (!token && hwId.length < 12 && !store.state.devices.some((d) => d.device_uid === normalizeUid(device_uid))) {
+      // Allow claimOrPairDeviceForUser (authenticated user claim by pairing_code) only if user verified in caller; external device calls provide hardware_id or claim_token
     }
 
     pRec.used_at = new Date().toISOString();
     store.markDirty("pairing_tokens");
-    const hwId = String(hardware_id || "").trim();
     const reqUid = normalizeUid(device_uid);
     const vCode = String(verification_code || verify_code || "").trim();
 
@@ -546,6 +552,7 @@ export function createDeviceFleetService({ store, licensing, secrets = null, onD
 
     const lic = ensureOnlineLicenseForDevice(dev, pRec.created_by);
     store.markDirty("devices");
+    store.markDirty("licenses");
     const org = store.state.organizations.find((o) => o.id === pRec.org_id);
     const licPayload = buildLicensePayloadFields(dev, lic, org);
     appendAuditEntry(store, { orgId: pRec.org_id, actorIp: ip, action: "nvr_activate", targetRef: dev.device_uid, outcome: "success" });
@@ -577,6 +584,9 @@ export function createDeviceFleetService({ store, licensing, secrets = null, onD
 
     if (dev && dev.hardware_id && dev.hardware_id !== hwId) {
       return { status: 403, error: "Hardware ID mismatch for registered Device UID." };
+    }
+    if (dev && !dev.hardware_id && dev.telemetry_json?.claim_status !== "unclaimed") {
+      return { status: 403, error: "Claimed device missing bound hardware identity." };
     }
 
     const platformOrg = getPlatformOrg();
@@ -617,6 +627,7 @@ export function createDeviceFleetService({ store, licensing, secrets = null, onD
       };
       store.state.devices.push(dev);
       store.markDirty("devices");
+    store.markDirty("licenses");
       appendAuditEntry(store, { orgId: dev.org_id, actorIp: ip, action: "nvr_auto_register", targetRef: dev.device_uid, outcome: "success" });
     } else {
       dev.hardware_id = dev.hardware_id || hwId;
@@ -638,6 +649,7 @@ export function createDeviceFleetService({ store, licensing, secrets = null, onD
         ...(compactCams ? { cached_cameras: compactCams } : {}),
       };
       store.markDirty("devices");
+    store.markDirty("licenses");
     }
 
     const isClaimed = dev.telemetry_json?.claim_status !== "unclaimed";
@@ -682,7 +694,7 @@ export function createDeviceFleetService({ store, licensing, secrets = null, onD
     const devUid = normalizeUid(body.device_uid);
     const dev = store.state.devices.find((d) => d.device_uid === devUid);
     if (!dev) return { status: 404, error: "Device not registered." };
-    if (dev.hardware_id && body.hardware_id && dev.hardware_id !== body.hardware_id) {
+    if (dev.hardware_id && dev.hardware_id !== String(body.hardware_id || "").trim()) {
       return { status: 403, error: "Hardware ID mismatch." };
     }
     const vCode = String(body.verification_code || body.verify_code || "").trim();
@@ -713,6 +725,7 @@ export function createDeviceFleetService({ store, licensing, secrets = null, onD
     const pendingCmds = store.state.device_commands.filter((c) => c.device_id === dev.id && c.status === "pending");
     for (const c of pendingCmds) c.status = "dispatched";
     store.markDirty("devices");
+    store.markDirty("licenses");
     if (pendingCmds.length) store.markDirty("device_commands");
     const org = store.state.organizations.find((o) => o.id === dev.org_id);
     return {
@@ -883,6 +896,7 @@ export function createDeviceFleetService({ store, licensing, secrets = null, onD
       };
       const lic = ensureOnlineLicenseForDevice(dev, actor.id);
       store.markDirty("devices");
+    store.markDirty("licenses");
       const org = store.state.organizations.find((o) => o.id === dev.org_id);
       const licPayload = buildLicensePayloadFields(dev, lic, org);
       appendAuditEntry(store, { orgId: dev.org_id, actorUserId: actor.id, actorEmail: actor.email, actorIp: ip, action: "device_claim_qr", targetRef: dev.device_uid, outcome: "success" });
@@ -908,6 +922,7 @@ export function createDeviceFleetService({ store, licensing, secrets = null, onD
         if (webPort) dev.web_port = webPort;
         if (siteName) dev.telemetry_json = { ...(dev.telemetry_json || {}), site_name: siteName.slice(0, 120) };
         store.markDirty("devices");
+    store.markDirty("licenses");
       }
       return { status: 200, data: { ok: true, claimed: false, device: formatMobileDevice(dev, { relayConnected: Boolean(isUplinkFn?.(dev.device_uid)) }) } };
     }
@@ -949,6 +964,7 @@ export function createDeviceFleetService({ store, licensing, secrets = null, onD
     } = dev.telemetry_json || {};
     dev.telemetry_json = { ...restTel, claim_status: "unclaimed" };
     store.markDirty("devices");
+    store.markDirty("licenses");
     appendAuditEntry(store, { orgId: dev.org_id, actorUserId: actor?.id, actorEmail: actor?.email, actorIp: ip, action: "device_unbind", targetRef: dev.device_uid, outcome: "success" });
     onDeviceEvent?.(dev.device_uid, { type: "device_unbound", device_uid: dev.device_uid, claimed: false });
     return { status: 200, data: { ok: true, claimed: false, device_uid: dev.device_uid } };
@@ -973,8 +989,9 @@ export function createDeviceFleetService({ store, licensing, secrets = null, onD
       return { status: 403, error: "Mobile account is not authorized to access this NVR." };
     }
     const lic = store.state.licenses.find((l) => l.device_id === dev.id && l.license_mode === "online_jwt");
-    if (lic && lic.status !== "active") {
-      return { status: 403, error: `Device license is ${lic.status}.` };
+    if (lic && !isLicenseEffectiveActive(lic)) {
+      const st = String(lic.status || "").toLowerCase() === "active" ? "expired" : lic.status;
+      return { status: 403, error: `Device license is ${st}.` };
     }
     const nowMs = Date.now();
     const shareRec = store.assertRecordScope(dev, user)
@@ -1014,7 +1031,7 @@ export function createDeviceFleetService({ store, licensing, secrets = null, onD
     const devUid = normalizeUid(device_uid);
     const dev = store.state.devices.find((d) => d.device_uid === devUid);
     if (!dev) return { status: 404, error: "Device not found." };
-    if (dev.hardware_id && hardware_id && dev.hardware_id !== hardware_id) {
+    if (!dev.hardware_id || !hardware_id || dev.hardware_id !== hardware_id) {
       return { status: 403, error: "Hardware mismatch." };
     }
     const serialized = JSON.stringify(backup || {});

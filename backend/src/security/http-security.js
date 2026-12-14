@@ -25,8 +25,19 @@ export function isSameOriginRequest(req) {
   }
 }
 
+const TRUSTED_PROXIES = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
+
 export function getClientIp(req) {
-  return String(req.socket?.remoteAddress || "127.0.0.1").replace(/^::ffff:/, "");
+  const rawRemote = String(req.socket?.remoteAddress || "127.0.0.1").trim();
+  const remote = rawRemote.replace(/^::ffff:/, "");
+  const trustProxy = process.env.VIGIL_TRUST_PROXY === "1" || TRUSTED_PROXIES.has(rawRemote) || TRUSTED_PROXIES.has(remote);
+  if (trustProxy) {
+    const xff = String(req.headers?.["x-forwarded-for"] || "").split(",")[0].trim();
+    const xReal = String(req.headers?.["x-real-ip"] || "").trim();
+    const cand = (xff || xReal).replace(/^::ffff:/, "");
+    if (cand && /^[0-9a-fA-F:.]{3,45}$/.test(cand)) return cand;
+  }
+  return remote;
 }
 
 export function neutralizeCsvCell(val) {
