@@ -627,6 +627,37 @@
           <div id="offlineKeysTable" class="table-wrap"></div>
         </div>
 
+        <div id="otaBundlesCard" class="card stack">
+          <h3>NVR Software OTA Bundles (<span class="muted small">vigil.absnet.in/api/nvr/software/version</span>)</h3>
+          <div class="grid-2">
+            <div class="stat-pill">
+              <strong>Windows OTA Channel</strong>
+              <span id="otaWindowsStatus">Checking published bundle...</span>
+            </div>
+            <div class="stat-pill">
+              <strong>Linux / Raspberry Pi OTA Channel</strong>
+              <span id="otaLinuxStatus">Checking published bundle...</span>
+            </div>
+          </div>
+          <form id="otaUploadForm" class="stack hidden">
+            <div class="grid-2">
+              <label>Target Platform
+                <select id="otaUploadChannel" name="channel">
+                  <option value="windows" selected>Windows (nvr-bundle-windows.tar.gz)</option>
+                  <option value="linux">Linux / Raspberry Pi (nvr-bundle.tar.gz)</option>
+                </select>
+              </label>
+              <label>Commit / Version Tag <input id="otaUploadCommit" name="commit" required placeholder="e.g. fc5c652" /></label>
+            </div>
+            <label>Release Notes <input id="otaUploadMessage" name="message" placeholder="Channel limits + live view + OTA fixes" /></label>
+            <label>Signed / Bundled Archive (.tar.gz) <input id="otaBundleFile" type="file" accept=".tar.gz,.tgz,application/gzip" required /></label>
+            <div class="row-gap">
+              <button type="submit" id="otaUploadBtn" class="btn primary">Publish OTA Bundle</button>
+              <span id="otaUploadStatus" class="muted small"></span>
+            </div>
+          </form>
+        </div>
+
         <form id="companyProfileForm" class="card stack hidden">
           <h3>Company Information &amp; Public Landing Page Settings</h3>
           <p class="muted small">Displayed publicly on the Vigil Portal landing page and inside NVR channel-limit upgrade alerts.</p>

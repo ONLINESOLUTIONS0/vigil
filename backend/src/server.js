@@ -180,6 +180,166 @@ export async function createVigilPortalApp({
   const artemis = createArtemisOpenApiGateway({ store, accessControl, attendance, getClientIpFn: getClientIp });
 
   const authRateLimit = createRateLimiter({ windowMs: 60_000, max: 30 });
+  const OTA_DIR = path.join(dataDir, "ota-bundles");
+  const OTA_META_FILE = path.join(OTA_DIR, "nvr_version.json");
+  let ghOtaCache = { at: 0, meta: null, assets: {} };
+
+  function normalizeOtaChannel(raw) {
+    return String(raw || "").trim().toLowerCase() === "windows" ? "windows" : "linux";
+  }
+
+  function otaFilenameForChannel(channel) {
+    return normalizeOtaChannel(channel) === "windows" ? "nvr-bundle-windows.tar.gz" : "nvr-bundle.tar.gz";
+  }
+
+  function readLocalOtaMeta() {
+    try {
+      if (!fs.existsSync(OTA_META_FILE)) return null;
+      return JSON.parse(fs.readFileSync(OTA_META_FILE, "utf8"));
+    } catch {
+      return null;
+    }
+  }
+
+  function saveLocalOtaMeta(meta) {
+    fs.mkdirSync(OTA_DIR, { recursive: true });
+    const tmp = `${OTA_META_FILE}.tmp.${process.pid}`;
+    fs.writeFileSync(tmp, JSON.stringify(meta, null, 2) + "\n", "utf8");
+    fs.renameSync(tmp, OTA_META_FILE);
+  }
+
+  function timingSafeStringMatch(a, b) {
+    const ba = Buffer.from(String(a || ""), "utf8");
+    const bb = Buffer.from(String(b || ""), "utf8");
+    if (!ba.length || ba.length !== bb.length) return false;
+    return crypto.timingSafeEqual(ba, bb);
+  }
+
+  function getLocalOtaEntry(channel) {
+    const ch = normalizeOtaChannel(channel);
+    const meta = readLocalOtaMeta();
+    const bundlePath = path.join(OTA_DIR, otaFilenameForChannel(ch));
+    if (!meta || !meta.commit || !fs.existsSync(bundlePath)) return null;
+    const sha256 = ch === "windows" ? (meta.windows_sha256 || "") : (meta.sha256 || "");
+    if (!sha256) return null;
+    const stat = fs.statSync(bundlePath);
+    return {
+      source: "vigil-portal",
+      channel: ch,
+      commit: String(meta.commit),
+      branch: String(meta.branch || "main"),
+      message: String(meta.message || "ABSNet NVR OTA Release"),
+      updated_at: String(meta.updated_at || stat.mtime.toISOString()),
+      sha256,
+      signature: ch === "windows" ? (meta.windows_signature || meta.signature || "") : (meta.signature || ""),
+      size_bytes: stat.size,
+      filePath: bundlePath,
+    };
+  }
+
+  async function fetchGithubOtaProxyEntry(channel) {
+    const ch = normalizeOtaChannel(channel);
+    const token = String(process.env.VIGIL_GITHUB_OTA_TOKEN || process.env.GITHUB_OTA_TOKEN || "").trim();
+    if (!token) return null;
+    const repo = String(process.env.VIGIL_GITHUB_OTA_REPO || "ONLINESOLUTIONS0/nvr").trim();
+    const tag = String(process.env.VIGIL_GITHUB_OTA_TAG || "ota-latest").trim();
+    const now = Date.now();
+    if (ghOtaCache.meta && now - ghOtaCache.at < 120_000) {
+      const asset = ghOtaCache.assets[ch];
+      const sha256 = ch === "windows" ? (ghOtaCache.meta.windows_sha256 || "") : (ghOtaCache.meta.sha256 || "");
+      if (asset && sha256) {
+        return {
+          source: "vigil-github-proxy",
+          channel: ch,
+          commit: String(ghOtaCache.meta.commit || ""),
+          branch: String(ghOtaCache.meta.branch || "main"),
+          message: String(ghOtaCache.meta.message || "ABSNet NVR Release"),
+          updated_at: String(ghOtaCache.meta.updated_at || ""),
+          sha256,
+          signature: ch === "windows" ? (ghOtaCache.meta.windows_signature || ghOtaCache.meta.signature || "") : (ghOtaCache.meta.signature || ""),
+          size_bytes: Number(asset.size || 0),
+          ghAssetUrl: asset.url,
+          ghToken: token,
+        };
+      }
+    }
+    try {
+      const ghHdrs = {
+        Accept: "application/vnd.github+json",
+        "User-Agent": "vigil-portal-ota-proxy",
+        "X-GitHub-Api-Version": "2022-11-28",
+        Authorization: `Bearer ${token}`,
+      };
+      const relRes = await fetch(`https://api.github.com/repos/${repo}/releases/tags/${encodeURIComponent(tag)}`, {
+        headers: ghHdrs,
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!relRes.ok) return null;
+      const rel = await relRes.json();
+      const assets = Array.isArray(rel.assets) ? rel.assets : [];
+      const metaAsset = assets.find((a) => a.name === "nvr_version.json");
+      const winAsset = assets.find((a) => a.name === "nvr-bundle-windows.tar.gz");
+      const linAsset = assets.find((a) => a.name === "nvr-bundle.tar.gz");
+      if (!metaAsset) return null;
+      const metaRes = await fetch(metaAsset.url, {
+        headers: { ...ghHdrs, Accept: "application/octet-stream" },
+        redirect: "follow",
+        signal: AbortSignal.timeout(12_000),
+      });
+      if (!metaRes.ok) return null;
+      const meta = await metaRes.json();
+      ghOtaCache = { at: now, meta, assets: { windows: winAsset || null, linux: linAsset || null } };
+      const asset = ghOtaCache.assets[ch];
+      const sha256 = ch === "windows" ? (meta.windows_sha256 || "") : (meta.sha256 || "");
+      if (!asset || !sha256 || !meta.commit) return null;
+      return {
+        source: "vigil-github-proxy",
+        channel: ch,
+        commit: String(meta.commit),
+        branch: String(meta.branch || "main"),
+        message: String(meta.message || "ABSNet NVR Release"),
+        updated_at: String(meta.updated_at || ""),
+        sha256,
+        signature: ch === "windows" ? (meta.windows_signature || meta.signature || "") : (meta.signature || ""),
+        size_bytes: Number(asset.size || 0),
+        ghAssetUrl: asset.url,
+        ghToken: token,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  async function resolveActiveOtaForChannel(channel) {
+    const localEntry = getLocalOtaEntry(channel);
+    const ghEntry = await fetchGithubOtaProxyEntry(channel);
+    if (localEntry && ghEntry) {
+      const localTs = Date.parse(localEntry.updated_at || "") || 0;
+      const ghTs = Date.parse(ghEntry.updated_at || "") || 0;
+      return ghTs > localTs ? ghEntry : localEntry;
+    }
+    return localEntry || ghEntry || null;
+  }
+
+  function buildOtaSummarySnapshot() {
+    const mapEntry = (e) => e ? ({
+      bundle_ready: true,
+      channel: e.channel,
+      commit: e.commit,
+      branch: e.branch,
+      message: e.message,
+      updated_at: e.updated_at,
+      sha256: e.sha256,
+      size_bytes: e.size_bytes,
+      source: e.source,
+    }) : { bundle_ready: false };
+    return {
+      windows: mapEntry(getLocalOtaEntry("windows")),
+      linux: mapEntry(getLocalOtaEntry("linux")),
+      githubProxyConfigured: Boolean(String(process.env.VIGIL_GITHUB_OTA_TOKEN || process.env.GITHUB_OTA_TOKEN || "").trim()),
+      ciDeployKeyConfigured: Boolean(String(process.env.VIGIL_OTA_DEPLOY_KEY || "").trim()),
+    };
+  }
 
   function buildPublicCompanyProfile() {
     const cp = store.state.company_profile || {};
@@ -391,6 +551,80 @@ export async function createVigilPortalApp({
         });
       }
 
+      // Raw binary OTA bundle upload (supports CI deploy key X-Vigil-Ota-Key or authenticated super_admin)
+      if (req.method === "POST" && pathname === "/api/v1/ota/upload") {
+        const expectedDeployKey = String(process.env.VIGIL_OTA_DEPLOY_KEY || "").trim();
+        const hdrDeployKey = String(req.headers["x-vigil-ota-key"] || "").trim();
+        let otaActor = null;
+        if (expectedDeployKey && hdrDeployKey) {
+          if (!timingSafeStringMatch(hdrDeployKey, expectedDeployKey)) {
+            return sendJson(req, res, 401, { error: "Invalid OTA deploy key." });
+          }
+          otaActor = {
+            id: "ci-ota-deploy",
+            email: "ci-ota@vigil-portal",
+            org_id: store.state.organizations[0]?.id || "",
+            role: "super_admin",
+          };
+        } else {
+          const auth = authenticateRequest(req);
+          if (!auth) return sendJson(req, res, 401, { error: "Authentication required." });
+          if (!auth.viaBearer && !isSameOriginRequest(req)) {
+            return sendJson(req, res, 403, { error: "Cross-origin state-changing request rejected by CSRF guard." });
+          }
+          if (auth.user.role !== "super_admin") {
+            return sendJson(req, res, 403, { error: "Only super_admin can upload OTA bundles." });
+          }
+          otaActor = auth.user;
+        }
+        const rawBuf = await readRawBody(req, 120 * 1024 * 1024);
+        if (!rawBuf || rawBuf.length < 32 || rawBuf[0] !== 0x1f || rawBuf[1] !== 0x8b) {
+          return sendJson(req, res, 400, { error: "Valid gzipped .tar.gz OTA archive is required." });
+        }
+        const channel = normalizeOtaChannel(reqUrl.searchParams.get("channel"));
+        const commit = String(reqUrl.searchParams.get("commit") || "").trim().slice(0, 40) || `ota-${Date.now().toString(36)}`;
+        const branch = String(reqUrl.searchParams.get("branch") || "main").trim().slice(0, 64);
+        const message = String(reqUrl.searchParams.get("message") || "ABSNet NVR OTA Release").trim().slice(0, 200);
+        const signature = String(reqUrl.searchParams.get("signature") || "").trim().slice(0, 512);
+        const fileName = otaFilenameForChannel(channel);
+        const destPath = path.join(OTA_DIR, fileName);
+        fs.mkdirSync(OTA_DIR, { recursive: true });
+        const tmpPath = `${destPath}.tmp.${process.pid}`;
+        fs.writeFileSync(tmpPath, rawBuf);
+        fs.renameSync(tmpPath, destPath);
+        const sha256 = crypto.createHash("sha256").update(rawBuf).digest("hex");
+        const prevMeta = readLocalOtaMeta() || {};
+        const nextMeta = {
+          ...prevMeta,
+          commit,
+          branch,
+          message,
+          updated_at: new Date().toISOString(),
+          ...(channel === "windows"
+            ? { windows_sha256: sha256, ...(signature ? { windows_signature: signature } : {}) }
+            : { sha256, ...(signature ? { signature } : {}) }),
+        };
+        saveLocalOtaMeta(nextMeta);
+        appendAuditEntry(store, {
+          orgId: otaActor.org_id,
+          actorUserId: otaActor.id,
+          actorEmail: otaActor.email,
+          actorIp: ip,
+          action: "ota_bundle_upload",
+          targetRef: `${channel}:${commit}`,
+          outcome: "success",
+          details: { sha256, sizeBytes: rawBuf.length },
+        });
+        return sendJson(req, res, 200, {
+          ok: true,
+          channel,
+          commit,
+          sha256,
+          size_bytes: rawBuf.length,
+          meta: nextMeta,
+        });
+      }
+
       // Parse JSON body when applicable
       let body = {};
       let rawBody = "";
@@ -470,6 +704,78 @@ export async function createVigilPortalApp({
           download_url: rel?.download_url || "",
           release_notes: rel?.notes || "Vigil Portal & WeiLink NVR Integration",
         });
+      }
+      if (req.method === "GET" && pathname === "/api/nvr/software/version") {
+        const channel = normalizeOtaChannel(reqUrl.searchParams.get("channel"));
+        const active = await resolveActiveOtaForChannel(channel);
+        if (!active) {
+          return sendJson(req, res, 200, {
+            ok: true,
+            bundle_ready: false,
+            channel,
+            commit: "",
+            message: "No OTA bundle published on Vigil Portal yet.",
+          });
+        }
+        return sendJson(req, res, 200, {
+          ok: true,
+          bundle_ready: true,
+          source: active.source,
+          channel: active.channel,
+          commit: active.commit,
+          branch: active.branch,
+          message: active.message,
+          updated_at: active.updated_at,
+          sha256: active.sha256,
+          signature: active.signature || "",
+          size_bytes: active.size_bytes || 0,
+          download_url: `/api/nvr/software/bundle?channel=${encodeURIComponent(active.channel)}`,
+        });
+      }
+      if (req.method === "GET" && pathname === "/api/nvr/software/bundle") {
+        const channel = normalizeOtaChannel(reqUrl.searchParams.get("channel"));
+        const active = await resolveActiveOtaForChannel(channel);
+        if (!active) {
+          return sendJson(req, res, 404, { error: `No OTA bundle published for channel '${channel}'.` });
+        }
+        const dlName = otaFilenameForChannel(channel);
+        if (active.filePath && fs.existsSync(active.filePath)) {
+          res.writeHead(200, {
+            ...buildSecurityHeaders(req),
+            "Content-Type": "application/gzip",
+            "Content-Length": active.size_bytes,
+            "Content-Disposition": `attachment; filename="${dlName}"`,
+            "Cache-Control": "no-store",
+          });
+          fs.createReadStream(active.filePath).pipe(res);
+          return;
+        }
+        if (active.ghAssetUrl && active.ghToken) {
+          const upstream = await fetch(active.ghAssetUrl, {
+            headers: {
+              Accept: "application/octet-stream",
+              "User-Agent": "vigil-portal-ota-proxy",
+              "X-GitHub-Api-Version": "2022-11-28",
+              Authorization: `Bearer ${active.ghToken}`,
+            },
+            redirect: "follow",
+            signal: AbortSignal.timeout(120_000),
+          });
+          if (!upstream.ok) {
+            return sendJson(req, res, 502, { error: `Upstream GitHub OTA proxy HTTP ${upstream.status}` });
+          }
+          const buf = Buffer.from(await upstream.arrayBuffer());
+          res.writeHead(200, {
+            ...buildSecurityHeaders(req),
+            "Content-Type": "application/gzip",
+            "Content-Length": buf.length,
+            "Content-Disposition": `attachment; filename="${dlName}"`,
+            "Cache-Control": "no-store",
+          });
+          res.end(buf);
+          return;
+        }
+        return sendJson(req, res, 404, { error: "OTA bundle asset missing." });
       }
       if (req.method === "POST" && pathname === "/api/nvr/command-result") {
         const cmd = store.state.device_commands.find((c) => c.id === body.command_id);
@@ -834,7 +1140,11 @@ export async function createVigilPortalApp({
         }
       }
       if (req.method === "GET" && pathname === "/api/v1/ota/releases") {
-        return sendJson(req, res, 200, { releases: store.state.ota_releases, otaPublicKeyPem: secrets.ota.publicKeyPem });
+        return sendJson(req, res, 200, {
+          releases: store.state.ota_releases,
+          otaPublicKeyPem: secrets.ota.publicKeyPem,
+          nvrOta: buildOtaSummarySnapshot(),
+        });
       }
       if (req.method === "POST" && pathname === "/api/v1/ota/releases") {
         const r = licensing.publishOtaRelease(actor, body, ip);

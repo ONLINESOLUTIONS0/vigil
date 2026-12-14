@@ -9,6 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import tls from "node:tls";
 import test from "node:test";
+import zlib from "node:zlib";
 import { createVigilPortalApp } from "../src/server.js";
 import { hmacSha256Base64, sha256Hex } from "../src/security/crypto-vault.js";
 
@@ -26,7 +27,7 @@ function reqRaw(urlStr, { method = "GET", headers = {}, body = null } = {}) {
     };
     let payload = null;
     if (body !== null && body !== undefined) {
-      payload = typeof body === "string" ? body : JSON.stringify(body);
+      payload = (typeof body === "string" || Buffer.isBuffer(body)) ? body : JSON.stringify(body);
       if (!opts.headers["Content-Type"]) opts.headers["Content-Type"] = "application/json";
       opts.headers["Content-Length"] = Buffer.byteLength(payload);
     }
@@ -34,10 +35,11 @@ function reqRaw(urlStr, { method = "GET", headers = {}, body = null } = {}) {
       const chunks = [];
       res.on("data", (c) => chunks.push(c));
       res.on("end", () => {
-        const text = Buffer.concat(chunks).toString("utf8");
+        const buf = Buffer.concat(chunks);
+        const text = buf.toString("utf8");
         let json = null;
         try { json = JSON.parse(text); } catch {}
-        resolve({ status: res.statusCode, headers: res.headers, text, json });
+        resolve({ status: res.statusCode, headers: res.headers, buf, text, json });
       });
     });
     req.on("error", reject);
@@ -541,6 +543,56 @@ test("Full E2E: HTTP/HTTPS + Auth + Legacy NVR + ISUP 5.0 TLS + STUN/WS P2P + VD
         body: { companyName: "Unauthorized" },
       });
       assert.equal(cpDenied.status, 403);
+
+      // Verify Vigil Portal NVR OTA distribution endpoints (/api/v1/ota/upload -> /api/nvr/software/version + /bundle)
+      const otaEmpty = await reqRaw(`${httpsBase}/api/nvr/software/version?channel=windows`);
+      assert.equal(otaEmpty.status, 200);
+      assert.equal(otaEmpty.json.bundle_ready, false);
+
+      const sampleArchive = zlib.gzipSync(Buffer.from("mock-nvr-tar-gz-payload-fc5c652", "utf8"));
+      const expectedSha = crypto.createHash("sha256").update(sampleArchive).digest("hex");
+      const otaUpOk = await reqRaw(`${httpsBase}/api/v1/ota/upload?channel=windows&commit=fc5c652&message=ChannelLimitFix`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${bearer}`, "Content-Type": "application/gzip" },
+        body: sampleArchive,
+      });
+      assert.equal(otaUpOk.status, 200);
+      assert.equal(otaUpOk.json.commit, "fc5c652");
+      assert.equal(otaUpOk.json.sha256, expectedSha);
+
+      const otaVer = await reqRaw(`${httpsBase}/api/nvr/software/version?channel=windows`);
+      assert.equal(otaVer.status, 200);
+      assert.equal(otaVer.json.bundle_ready, true);
+      assert.equal(otaVer.json.commit, "fc5c652");
+      assert.equal(otaVer.json.sha256, expectedSha);
+      assert.equal(otaVer.json.download_url, "/api/nvr/software/bundle?channel=windows");
+
+      const otaDl = await reqRaw(`${httpsBase}/api/nvr/software/bundle?channel=windows`);
+      assert.equal(otaDl.status, 200);
+      assert.equal(Buffer.compare(otaDl.buf, sampleArchive), 0);
+
+      // Verify CI deploy key auth gate on /api/v1/ota/upload
+      const origDeployKey = process.env.VIGIL_OTA_DEPLOY_KEY;
+      process.env.VIGIL_OTA_DEPLOY_KEY = "ci-secret-key-999";
+      try {
+        const badKey = await reqRaw(`${httpsBase}/api/v1/ota/upload?channel=linux&commit=testbad`, {
+          method: "POST",
+          headers: { "X-Vigil-Ota-Key": "wrong-key", "Content-Type": "application/gzip" },
+          body: sampleArchive,
+        });
+        assert.equal(badKey.status, 401);
+
+        const goodKey = await reqRaw(`${httpsBase}/api/v1/ota/upload?channel=linux&commit=lin123`, {
+          method: "POST",
+          headers: { "X-Vigil-Ota-Key": "ci-secret-key-999", "Content-Type": "application/gzip" },
+          body: sampleArchive,
+        });
+        assert.equal(goodKey.status, 200);
+        assert.equal(goodKey.json.channel, "linux");
+      } finally {
+        if (origDeployKey === undefined) delete process.env.VIGIL_OTA_DEPLOY_KEY;
+        else process.env.VIGIL_OTA_DEPLOY_KEY = origDeployKey;
+      }
 
       // Verify Online Cloud Licensing API (plan/channel/status updates + instant WSS push + enriched tables)
       const grantTrial = await reqRaw(`${httpsBase}/api/v1/licenses/grant`, {

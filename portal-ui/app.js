@@ -96,6 +96,7 @@ const state = {
   users: [],
   licenses: [],
   offlineKeys: [],
+  nvrOta: null,
   publicProfile: DEFAULT_PUBLIC_PROFILE,
   billingCycle: "yearly",
   nvrSearch: "",
@@ -474,6 +475,17 @@ function renderLicensingSection() {
     null,
     "No offline license keys issued yet."
   );
+
+  renderNvrOtaStatus();
+}
+
+function renderNvrOtaStatus() {
+  const ota = state.nvrOta || {};
+  const fmt = (entry) => entry?.bundle_ready
+    ? `Commit ${entry.commit} · ${String(entry.updated_at || "").slice(0, 16).replace("T", " ")} · ${(Number(entry.size_bytes || 0) / (1024 * 1024)).toFixed(2)} MB`
+    : (ota.githubProxyConfigured ? "Served via GitHub Private Proxy (ota-latest)" : "Not uploaded yet");
+  if ($("otaWindowsStatus")) $("otaWindowsStatus").textContent = fmt(ota.windows);
+  if ($("otaLinuxStatus")) $("otaLinuxStatus").textContent = fmt(ota.linux);
 }
 
 function formatRoleLabel(role) {
@@ -819,7 +831,7 @@ async function refreshAll() {
     refreshBtn.textContent = "Refreshing...";
   }
   try {
-    const [devs, usrs, doors, att, vdp, lics, offKeys, logs, evs] = await Promise.all([
+    const [devs, usrs, doors, att, vdp, lics, offKeys, otaRes, logs, evs] = await Promise.all([
       api("/api/v1/devices"),
       api("/api/v1/users"),
       api("/api/v1/acs/doors"),
@@ -827,6 +839,7 @@ async function refreshAll() {
       api("/api/v1/vdp/calls"),
       api("/api/v1/licenses"),
       api("/api/v1/licenses/offline-keys"),
+      api("/api/v1/ota/releases").catch(() => ({})),
       api("/api/v1/audit-logs"),
       api("/api/v1/events"),
     ]);
@@ -835,6 +848,7 @@ async function refreshAll() {
     state.users = usrs.users || [];
     state.licenses = lics.licenses || [];
     state.offlineKeys = offKeys.keys || [];
+    state.nvrOta = otaRes?.nvrOta || null;
 
     const nvrs = state.devices.filter((d) => d.device_category === "nvr");
     const otherDevices = state.devices.filter((d) => d.device_category !== "nvr");
@@ -1016,6 +1030,7 @@ async function enterPortal(meData) {
   );
   $("shareNvrForm")?.classList.toggle("hidden", state.user.role === "viewer");
   $("companyProfileForm")?.classList.toggle("hidden", state.user.role !== "super_admin");
+  $("otaUploadForm")?.classList.toggle("hidden", state.user.role !== "super_admin");
   populateCompanyProfileForm(state.publicProfile);
 
   await refreshAll();
@@ -1526,6 +1541,46 @@ $("billingToggleYearly")?.addEventListener("click", () => {
   $("billingToggleYearly")?.classList.add("active");
   $("billingToggleMonthly")?.classList.remove("active");
   renderLandingProfile(state.publicProfile);
+});
+
+$("otaUploadForm")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const btn = $("otaUploadBtn");
+  const stEl = $("otaUploadStatus");
+  const file = $("otaBundleFile")?.files?.[0];
+  if (!file) {
+    showToast("Select a .tar.gz OTA bundle file first.", "error");
+    return;
+  }
+  const channel = $("otaUploadChannel")?.value || "windows";
+  const commit = ($("otaUploadCommit")?.value || "").trim();
+  const message = ($("otaUploadMessage")?.value || "").trim();
+  if (!commit) {
+    showToast("Commit / Version tag is required.", "error");
+    return;
+  }
+  if (btn) btn.disabled = true;
+  if (stEl) stEl.textContent = `Uploading ${(file.size / (1024 * 1024)).toFixed(2)} MB...`;
+  try {
+    const qs = new URLSearchParams({ channel, commit, branch: "main", message });
+    const res = await fetch(`/api/v1/ota/upload?${qs.toString()}`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/gzip" },
+      body: file,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    if (stEl) stEl.textContent = `Published ${data.channel} (${data.commit}) · SHA-256 ${String(data.sha256 || "").slice(0, 14)}...`;
+    showToast(`Published ${data.channel} OTA bundle (${data.commit})`, "ok");
+    e.target.reset();
+    await refreshAll();
+  } catch (err) {
+    if (stEl) stEl.textContent = err.message;
+    showToast(err.message, "error");
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 });
 
 $("companyProfileForm")?.addEventListener("submit", async (e) => {
