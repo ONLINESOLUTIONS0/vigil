@@ -491,30 +491,39 @@ test("Full E2E: HTTP/HTTPS + Auth + Legacy NVR + ISUP 5.0 TLS + STUN/WS P2P + VD
       });
       assert.equal(bootRes.status, 200);
       assert.equal(bootRes.json.relay_connected, true);
-      assert.ok(bootRes.json.relay_sid);
+      assert.equal(bootRes.json.mode, "p2p_only");
+      assert.equal(bootRes.json.media_relay_disabled, true);
+      assert.equal(bootRes.json.relay_stream_base, "");
+      assert.equal(bootRes.json.relay_base_url, "");
+      assert.equal(bootRes.json.relay_sid, "");
+      assert.ok(
+        Array.isArray(bootRes.json.iceServers) &&
+          bootRes.json.iceServers.every((s) => !(s.urls || []).some((u) => String(u).startsWith("turn"))),
+        "p2p-bootstrap must not emit TURN relay servers in zero-bandwidth mode"
+      );
 
-      // Test Relay REST API + Scoped HLS relay!
+      // Lightweight JSON portal control metadata works over relay, while ALL cloud media streaming is strictly blocked (403)
       const relCams = await reqRaw(`${httpsBase}/api/nvr/relay/VGL-AUTO-01/api/cameras`, {
         headers: { Authorization: `Bearer ${mobTok}` },
       });
       assert.equal(relCams.status, 200);
       assert.equal(relCams.json.relayedFor, "mobadmin@acme.test");
 
-      const relHls = await reqRaw(`${httpsBase}/api/nvr/r/${bootRes.json.relay_sid}/mtx/hls/cam1-sub/index.m3u8`);
-      assert.equal(relHls.status, 200);
-      assert.equal(relHls.headers["cache-control"], "no-store");
-      assert.match(relHls.text, /#EXTM3U/);
+      const blockedScoped = await reqRaw(`${httpsBase}/api/nvr/r/any-sid/mtx/hls/cam1-sub/index.m3u8`);
+      assert.equal(blockedScoped.status, 403);
+      assert.equal(blockedScoped.json.code, "CLOUD_MEDIA_RELAY_DISABLED");
 
-      const relMp4 = await reqRaw(`${httpsBase}/api/nvr/r/${bootRes.json.relay_sid}/mtx/hls/cam1-sub/video1_init.mp4`);
-      assert.equal(relMp4.status, 200);
-      assert.equal(relMp4.headers["cache-control"], "private, max-age=30");
+      const blockedRelayHls = await reqRaw(`${httpsBase}/api/nvr/relay/VGL-AUTO-01/mtx/hls/cam1-sub/index.m3u8`, {
+        headers: { Authorization: `Bearer ${mobTok}` },
+      });
+      assert.equal(blockedRelayHls.status, 403);
+      assert.equal(blockedRelayHls.json.code, "CLOUD_MEDIA_RELAY_DISABLED");
 
-      const relRedir = await reqRaw(`${httpsBase}/api/nvr/r/${bootRes.json.relay_sid}/mtx/hls/cam1-sub/redirect-test`);
-      assert.equal(relRedir.status, 302);
-      assert.equal(relRedir.headers.location, `/api/nvr/r/${bootRes.json.relay_sid}/mtx/hls/cam1-sub/index.m3u8`);
-
-      const relForbidden = await reqRaw(`${httpsBase}/api/nvr/r/${bootRes.json.relay_sid}/api/settings`);
-      assert.equal(relForbidden.status, 403);
+      const blockedRelayRec = await reqRaw(`${httpsBase}/api/nvr/relay/VGL-AUTO-01/api/recordings/stream?file=clip.mp4`, {
+        headers: { Authorization: `Bearer ${mobTok}` },
+      });
+      assert.equal(blockedRelayRec.status, 403);
+      assert.equal(blockedRelayRec.json.code, "CLOUD_MEDIA_RELAY_DISABLED");
 
       const cpRes = await reqRaw(`${httpsBase}/api/public/company-profile`);
       assert.equal(cpRes.status, 200);

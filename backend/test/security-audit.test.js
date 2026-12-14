@@ -138,20 +138,46 @@ test("Audit Hardening: blocks privilege escalation, cross-tenant offline key/lin
     });
     assert.equal(crossLink.status, 403);
 
-    // 6. Scoped media relay blocks dot-segment traversal & non-GET methods
-    const bootA = await reqRaw(`${base}/api/nvr/mobile/p2p-bootstrap`, {
+    // 6. Strict zero-cloud-BW default blocks /api/nvr/r/* & media paths on /api/nvr/relay/*, and legacy opt-in blocks traversal & non-GET methods
+    const bootDefault = await reqRaw(`${base}/api/nvr/mobile/p2p-bootstrap`, {
       method: "POST",
       headers: { Authorization: `Bearer ${tokA}` },
       body: { device_uid: "VGL-AUDIT-A" },
     });
-    assert.equal(bootA.status, 200);
-    const relayPrefixUrl = new URL(bootA.json.relay_stream_base).pathname;
+    assert.equal(bootDefault.status, 200);
+    assert.equal(bootDefault.json.mode, "p2p_only");
+    assert.equal(bootDefault.json.relay_stream_base, "");
+    assert.equal(bootDefault.json.media_relay_disabled, true);
 
-    const trav = await reqRaw(`${base}${relayPrefixUrl}/mtx/hls/../../api/settings`);
-    assert.equal(trav.status, 403);
+    const blockedDirect = await reqRaw(`${base}/api/nvr/r/any/mtx/hls/cam1-sub/index.m3u8`);
+    assert.equal(blockedDirect.status, 403);
+    assert.equal(blockedDirect.json.code, "CLOUD_MEDIA_RELAY_DISABLED");
 
-    const postMedia = await reqRaw(`${base}${relayPrefixUrl}/api/cameras`, { method: "POST", body: {} });
-    assert.equal(postMedia.status, 405);
+    const blockedEncoded = await reqRaw(`${base}/api/nvr/relay/VGL-AUDIT-A/%6dtx/hls/cam1-sub/index.m3u8`, {
+      headers: { Authorization: `Bearer ${tokA}` },
+    });
+    assert.equal(blockedEncoded.status, 403);
+
+    const origAllowRelay = process.env.VIGIL_ALLOW_MEDIA_RELAY;
+    process.env.VIGIL_ALLOW_MEDIA_RELAY = "1";
+    try {
+      const bootA = await reqRaw(`${base}/api/nvr/mobile/p2p-bootstrap`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${tokA}` },
+        body: { device_uid: "VGL-AUDIT-A" },
+      });
+      assert.equal(bootA.status, 200);
+      const relayPrefixUrl = new URL(bootA.json.relay_stream_base).pathname;
+
+      const trav = await reqRaw(`${base}${relayPrefixUrl}/mtx/hls/../../api/settings`);
+      assert.equal(trav.status, 403);
+
+      const postMedia = await reqRaw(`${base}${relayPrefixUrl}/api/cameras`, { method: "POST", body: {} });
+      assert.equal(postMedia.status, 405);
+    } finally {
+      if (origAllowRelay === undefined) delete process.env.VIGIL_ALLOW_MEDIA_RELAY;
+      else process.env.VIGIL_ALLOW_MEDIA_RELAY = origAllowRelay;
+    }
 
     // 7. Authenticated NVR alert push + mobile live-alerts poll works cleanly (tenant isolated)
     const alOk = await reqRaw(`${base}/api/nvr/alerts/push`, {

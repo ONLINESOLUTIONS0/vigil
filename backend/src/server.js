@@ -496,8 +496,37 @@ export async function createVigilPortalApp({
         });
       }
 
-      // Scoped 15-minute HLS/media stream relay endpoint (supports relative media_kit / HLS segment URLs)
+      // Enforce strict zero-cloud-media-bandwidth unless explicitly overridden on server
+      const isMediaRelayAllowed = () => process.env.VIGIL_ALLOW_MEDIA_RELAY === "1";
+      const isMediaStreamingSubpath = (subPath = "") => {
+        let decoded;
+        try {
+          decoded = decodeURIComponent(String(subPath || "/"));
+        } catch {
+          return true;
+        }
+        const norm = path.posix.normalize(decoded.split("?")[0]).toLowerCase();
+        return (
+          norm.startsWith("/mtx/") ||
+          norm === "/mtx" ||
+          norm.startsWith("/hls/") ||
+          norm.startsWith("/api/streams/") ||
+          norm.startsWith("/api/recordings/stream") ||
+          norm.startsWith("/api/recordings/download") ||
+          norm.startsWith("/api/snapshots") ||
+          (norm.startsWith("/api/cameras/") && norm.endsWith("/thumb")) ||
+          /\.(m3u8|m4s|ts|mp4|mkv|avi|flv)$/.test(norm)
+        );
+      };
+
+      // Scoped 15-minute HLS/media stream relay endpoint (blocked by default — direct P2P/LAN only)
       if (pathname.startsWith("/api/nvr/r/")) {
+        if (!isMediaRelayAllowed()) {
+          return sendJson(req, res, 403, {
+            error: "Cloud media relay is disabled (zero Vigil bandwidth policy). Stream directly mobile-to-NVR via LAN or UDP P2P.",
+            code: "CLOUD_MEDIA_RELAY_DISABLED",
+          });
+        }
         const rest = pathname.slice("/api/nvr/r/".length);
         const slashIdx = rest.indexOf("/");
         const relaySid = slashIdx === -1 ? rest : rest.slice(0, slashIdx);
@@ -551,6 +580,15 @@ export async function createVigilPortalApp({
         const slashIdx = rest.indexOf("/");
         const targetUid = decodeURIComponent(slashIdx === -1 ? rest : rest.slice(0, slashIdx)).toUpperCase();
         const rawSub = slashIdx === -1 ? "/api/health" : rest.slice(slashIdx);
+        if (rawSub.includes("..") || rawSub.includes("\\") || rawSub.includes("\0")) {
+          return sendJson(req, res, 403, { error: "Path traversal rejected." });
+        }
+        if (!isMediaRelayAllowed() && isMediaStreamingSubpath(rawSub)) {
+          return sendJson(req, res, 403, {
+            error: "Cloud media relay is disabled on NVR proxy (zero Vigil bandwidth policy).",
+            code: "CLOUD_MEDIA_RELAY_DISABLED",
+          });
+        }
         const dev = store.state.devices.find((d) => d.device_uid === targetUid);
         if (!dev || dev.telemetry_json?.claim_status === "unclaimed") {
           return sendJson(req, res, 404, { error: "Device not found or unclaimed." });

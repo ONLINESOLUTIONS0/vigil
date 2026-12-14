@@ -12,6 +12,7 @@ const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
  * Minimal RFC 5389 STUN Binding responder for NAT address discovery + WebSocket ICE Broker + Coturn HMAC credentials.
  */
 export function createP2pService({ store, secrets, deviceFleet, stunHost = "127.0.0.1", stunPort = 0 }) {
+  const isMediaRelayEnabled = () => process.env.VIGIL_ALLOW_MEDIA_RELAY === "1";
   let stunSocket = null;
   let boundStunPort = stunPort;
   const signalingRooms = new Map(); // sessionId -> Set<{ socket, claims }>
@@ -24,11 +25,16 @@ export function createP2pService({ store, secrets, deviceFleet, stunHost = "127.
     const credential = crypto.createHmac("sha1", secrets.turnSecret).update(username).digest("base64");
     const host = process.env.VIGIL_PUBLIC_HOST || stunHost || "127.0.0.1";
     const port = boundStunPort || Number(process.env.VIGIL_STUN_PORT || 3478);
+    const iceServers = [{ urls: [`stun:${host}:${port}`] }];
+    if (isMediaRelayEnabled()) {
+      iceServers.push({
+        urls: [`turn:${host}:${port}?transport=udp`, `turns:${host}:${port}?transport=tcp`],
+        username,
+        credential,
+      });
+    }
     return {
-      iceServers: [
-        { urls: [`stun:${host}:${port}`] },
-        { urls: [`turn:${host}:${port}?transport=udp`, `turns:${host}:${port}?transport=tcp`], username, credential },
-      ],
+      iceServers,
       expiresAt: new Date(expiry * 1000).toISOString(),
     };
   }
@@ -376,19 +382,21 @@ export function createP2pService({ store, secrets, deviceFleet, stunHost = "127.
         }
       : null;
 
-    const relaySid = mintRelaySession(actor, dev, acl);
+    const allowRelay = isMediaRelayEnabled();
+    const relaySid = allowRelay ? mintRelaySession(actor, dev, acl) : "";
     const relayConnected = isNvrUplinkConnected(dev.device_uid);
     const baseHttps = (publicBaseUrl || `https://${process.env.VIGIL_PUBLIC_HOST || "vigil.absnet.in"}`).replace(/\/+$/, "");
     return {
       status: 200,
       data: {
         ok: true,
-        mode: relayConnected ? "vigil_relay" : "vigil_p2p",
+        mode: allowRelay ? (relayConnected ? "vigil_relay" : "vigil_p2p") : "p2p_only",
+        media_relay_disabled: !allowRelay,
         relay_connected: relayConnected,
         control_url: baseHttps,
         ws_url: `${baseHttps.replace(/^http/i, "ws")}/ws/p2p`,
-        relay_base_url: `${baseHttps}/api/nvr/relay/${encodeURIComponent(dev.device_uid)}`,
-        relay_stream_base: `${baseHttps}/api/nvr/r/${encodeURIComponent(relaySid)}`,
+        relay_base_url: allowRelay ? `${baseHttps}/api/nvr/relay/${encodeURIComponent(dev.device_uid)}` : "",
+        relay_stream_base: allowRelay ? `${baseHttps}/api/nvr/r/${encodeURIComponent(relaySid)}` : "",
         relay_sid: relaySid,
         device_uid: dev.device_uid,
         lan_ip: dev.lan_ip || "",
