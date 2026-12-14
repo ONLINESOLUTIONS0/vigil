@@ -1569,7 +1569,9 @@ function renderLandingProfile(profile = state.publicProfile) {
 
       const btn = document.createElement("a");
       btn.className = `btn ${plan.featured ? "primary" : "secondary"}`;
-      btn.href = plan.id === "trial" ? "#landingLoginCard" : "#landing-contact";
+      btn.href = plan.id === "trial"
+        ? "#landingLoginCard"
+        : `/register?plan_code=${encodeURIComponent(plan.plan_code || plan.id || "ivms_onetime")}`;
       btn.textContent = plan.id === "trial" ? "Start Free Trial" : `Choose ${plan.name}`;
       if (plan.id === "trial") {
         btn.addEventListener("click", (e) => {
@@ -3000,7 +3002,214 @@ $("companyProfileForm")?.addEventListener("submit", async (e) => {
   }
 });
 
+const LANDING_ECOSYSTEM_TABS = {
+  p2p: {
+    kicker: "Media & Remote Viewing Plane",
+    title: "Direct NVR-to-Mobile P2P Streaming (Untouched)",
+    summary: "Live RTSP, MediaMTX, WebRTC, and HLS video relays plus mobile QR pairing stay directly between the NVR and mobile client without proxy bottlenecks.",
+    bullets: [
+      "Zero disruption to existing mobile app QR pairing and P2P streams",
+      "Real-time fleet heartbeat, CPU, RAM, storage, and temperature telemetry",
+      "Unified multi-site device tree across NVRs, IP cameras, and edge nodes",
+    ],
+    specLabel: "Media Plane Architecture",
+    metric: "Direct Edge-to-App Relay",
+    tags: ["MediaMTX / RTSP", "WebRTC & HLS", "Mobile QR Pairing", "Zero-VPN P2P"],
+    note: "Portal control and licensing sync operate independently of live video transport.",
+  },
+  licensing: {
+    kicker: "iVMS Slabs & Hardware Licensing",
+    title: "Dual-Mode Commercial VMS & Hardware NVR Keys",
+    summary: "Charge commercial iVMS installations by exact camera channel slabs with GST invoicing, while factory-locking 4–64 CH NVR boxes to motherboard/SoC hardware IDs.",
+    bullets: [
+      "Graduated, volume-unit, or flat channel pack billing strategies",
+      "Pay only incremental channel deltas when customers expand cameras",
+      "RS256-signed VGL1. offline keys for air-gapped facilities",
+    ],
+    specLabel: "Cryptographic Entitlement",
+    metric: "RS256 Signed · Auto Sync",
+    tags: ["4–256+ Channels", "Graduated Slabs", "GST Breakdown", "Razorpay & Stripe"],
+    note: "Server recalculates every quote authoritatively from console-configured slabs.",
+  },
+  acs: {
+    kicker: "Unified Physical Security Hub",
+    title: "Access Control, SIP Intercoms & Attendance",
+    summary: "Control doors, elevator relays, SIP video door phones, and biometric attendance terminals from the same central organization workspace.",
+    bullets: [
+      "Site and branch grouping across NVR, ACS, VDP, and attendance adapters",
+      "Cross-device event linkage rules connecting triggers and camera recordings",
+      "Unified device status indicators and online diagnostic lookups",
+    ],
+    specLabel: "Device Protocol Adapters",
+    metric: "ISUP · ISAPI · ONVIF · SIP",
+    tags: ["ACS Doors", "SIP Video Door Phone", "Biometric Terminals", "Event Linkage"],
+    note: "Designed as one iVMS command plane modeled for multi-device enterprise sites.",
+  },
+  ota: {
+    kicker: "Fleet Lifecycle & Security",
+    title: "Signed OTA Rollouts, 2FA & Audit Hash Chain",
+    summary: "Publish verified OTA software bundles per NVR or fleet-wide while enforcing TOTP two-factor authentication, SMTP alerts, and tamper-evident audit logs.",
+    bullets: [
+      "Selective per-NVR OTA bundle targeting with signed package verification",
+      "Automated 30/7/1-day license expiry alerts, storage warnings & password resets",
+      "Hash-chained audit ledger across licensing, partner, and device changes",
+    ],
+    specLabel: "Zero-Trust Control Plane",
+    metric: "TOTP 2FA · Signed OTA",
+    tags: ["Signed OTA Bundles", "TOTP 2FA", "SMTP Alerts", "Audit Hash Chain"],
+    note: "CI/CD GitHub Actions uploads deploy bundles directly to Vigil Portal.",
+  },
+};
+
+let landingEstimateSeq = 0;
+let landingEstimateTimer = null;
+
+function renderLandingEcosystem(activeKey = "p2p") {
+  const panel = $("landingEcoPanel");
+  const tabsWrap = $("landingEcoTabs");
+  if (!panel || !tabsWrap) return;
+
+  const key = LANDING_ECOSYSTEM_TABS[activeKey] ? activeKey : "p2p";
+  tabsWrap.querySelectorAll("[data-eco]").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.eco === key);
+  });
+
+  const item = LANDING_ECOSYSTEM_TABS[key];
+  panel.textContent = "";
+
+  const detailCard = document.createElement("div");
+  detailCard.className = "eco-detail-card";
+  const kicker = document.createElement("span");
+  kicker.className = "badge info";
+  kicker.textContent = item.kicker;
+  const heading = document.createElement("h3");
+  heading.textContent = item.title;
+  const summary = document.createElement("p");
+  summary.textContent = item.summary;
+  const list = document.createElement("ul");
+  list.className = "eco-list";
+  for (const bullet of item.bullets) {
+    const li = document.createElement("li");
+    li.textContent = bullet;
+    list.appendChild(li);
+  }
+  detailCard.append(kicker, heading, summary, list);
+
+  const specCard = document.createElement("div");
+  specCard.className = "eco-spec-card";
+  const specTop = document.createElement("div");
+  const specLabel = document.createElement("div");
+  specLabel.className = "muted small";
+  specLabel.textContent = item.specLabel;
+  const metric = document.createElement("div");
+  metric.className = "eco-spec-metric";
+  metric.textContent = item.metric;
+  specTop.append(specLabel, metric);
+
+  const tagsWrap = document.createElement("div");
+  tagsWrap.className = "eco-tags";
+  for (const tagText of item.tags) {
+    const tag = document.createElement("span");
+    tag.className = "badge";
+    tag.textContent = tagText;
+    tagsWrap.appendChild(tag);
+  }
+
+  const note = document.createElement("div");
+  note.className = "muted small";
+  note.textContent = item.note;
+
+  specCard.append(specTop, tagsWrap, note);
+  panel.append(detailCard, specCard);
+}
+
+function formatQuoteBreakdownText(quote) {
+  const parts = [];
+  if (Number(quote.baseInstallationMinor || 0) > 0) {
+    parts.push(`Base ${formatMinorPrice(quote.baseInstallationMinor, quote.currency)}`);
+  }
+  if (Number(quote.channelChargeMinor || 0) > 0) {
+    parts.push(`${quote.effectiveChannels} CH ${formatMinorPrice(quote.channelChargeMinor, quote.currency)}`);
+  }
+  if (Number(quote.taxMinor || 0) > 0) {
+    const taxPrefix = quote.taxInclusive ? "incl." : "+";
+    parts.push(`${taxPrefix} ${quote.taxLabel || "GST"} (${quote.taxRatePct}%) ${formatMinorPrice(quote.taxMinor, quote.currency)}`);
+  }
+  const stratLabel = quote.pricingModel === "channel_slab"
+    ? (quote.strategy === "flat_slab_pack" ? "Flat Slab Pack" : quote.strategy === "volume_unit" ? "Volume Slab" : "Graduated Slabs")
+    : "Fixed Plan";
+  return parts.length ? `${stratLabel} · ${parts.join(" + ")}` : stratLabel;
+}
+
+async function fetchAndRenderLandingEstimate(channels) {
+  const seq = ++landingEstimateSeq;
+  const totalEl = $("landingEstTotal");
+  const breakdownEl = $("landingEstBreakdown");
+  if (!totalEl || !breakdownEl) return;
+
+  try {
+    const res = await fetch(`/api/public/billing/quote?plan_code=ivms_onetime&channels=${encodeURIComponent(String(channels))}`, {
+      credentials: "same-origin",
+    });
+    const data = await res.json().catch(() => null);
+    if (seq !== landingEstimateSeq) return;
+    if (res.ok && data?.quote) {
+      const q = data.quote;
+      totalEl.textContent = formatMinorPrice(q.totalMinor, q.currency);
+      breakdownEl.textContent = formatQuoteBreakdownText(q);
+      return;
+    }
+  } catch {}
+
+  if (seq !== landingEstimateSeq) return;
+  const fallbackRateMinor = channels <= 8 ? 25000 : channels <= 16 ? 22500 : channels <= 32 ? 20000 : 17500;
+  const fallbackMinor = 150000 + channels * fallbackRateMinor;
+  totalEl.textContent = formatMinorPrice(fallbackMinor, "INR");
+  breakdownEl.textContent = `Indicative Slab Schedule · Base ${formatMinorPrice(150000, "INR")} + ${channels} CH`;
+}
+
+function updateLandingEstimate(rawChannels, immediate = false) {
+  const clean = Math.max(1, Math.min(256, Math.round(Number(rawChannels || 16))));
+  if ($("landingChBadge")) $("landingChBadge").textContent = `${clean} Channel${clean === 1 ? "" : "s"}`;
+  if ($("landingChSlider")) $("landingChSlider").value = String(clean);
+  if ($("landingEstCta")) {
+    $("landingEstCta").href = `/register?channels=${clean}`;
+    $("landingEstCta").textContent = `Register ${clean} CH →`;
+  }
+  document.querySelectorAll("#landingChPresets [data-est-ch]").forEach((btn) => {
+    btn.classList.toggle("active", Number(btn.dataset.estCh) === clean);
+  });
+
+  if (landingEstimateTimer) {
+    clearTimeout(landingEstimateTimer);
+    landingEstimateTimer = null;
+  }
+  if (immediate) {
+    fetchAndRenderLandingEstimate(clean);
+  } else {
+    landingEstimateTimer = setTimeout(() => fetchAndRenderLandingEstimate(clean), 120);
+  }
+}
+
+$("landingEcoTabs")?.addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-eco]");
+  if (!btn) return;
+  renderLandingEcosystem(btn.dataset.eco);
+});
+
+$("landingChPresets")?.addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-est-ch]");
+  if (!btn) return;
+  updateLandingEstimate(btn.dataset.estCh, true);
+});
+
+$("landingChSlider")?.addEventListener("input", (e) => {
+  updateLandingEstimate(e.target.value, false);
+});
+
 // Load public company profile & auto-resume session if already logged in
+renderLandingEcosystem("p2p");
+updateLandingEstimate(16, true);
 loadPublicLandingProfile();
 api("/api/v1/auth/me").then((me) => {
   if (!me.user?.must_change_password) enterPortal(me);
