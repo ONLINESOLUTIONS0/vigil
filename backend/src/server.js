@@ -1046,6 +1046,20 @@ export async function createVigilPortalApp({
         const r = p2p.bootstrapMobileP2p(actor, { deviceUid: body.device_uid, verificationCode: body.verification_code || "" }, ip, { publicBaseUrl });
         return sendJson(req, res, r.status, r.data || { error: r.error, detail: r.error });
       }
+      if (req.method === "POST" && pathname === "/api/nvr/mobile/p2p-punch") {
+        const r = await p2p.punchMobileP2p(
+          actor,
+          {
+            deviceUid: body.device_uid,
+            verificationCode: body.verification_code || "",
+            peerCandidates: body.peer_candidates || body.candidates || [],
+            natType: body.nat_type || "unknown",
+            natDelta: body.nat_delta || 0,
+          },
+          ip
+        );
+        return sendJson(req, res, r.status, r.data || { error: r.error, detail: r.error });
+      }
       if (req.method === "GET" && pathname === "/api/v1/shares") {
         const list = store.filterByScope(store.state.resource_shares, actor, actingOrgHdr);
         return sendJson(req, res, 200, { shares: list });

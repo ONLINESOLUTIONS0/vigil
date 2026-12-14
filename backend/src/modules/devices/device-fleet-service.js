@@ -442,6 +442,7 @@ export function createDeviceFleetService({ store, licensing, secrets = null, onD
     verification_code,
     verify_code,
     lan_ip,
+    lan_ips,
     vpn_ip,
     web_port,
     tls_fingerprint,
@@ -513,6 +514,7 @@ export function createDeviceFleetService({ store, licensing, secrets = null, onD
           claim_code_hash: vCode ? sha256Hex(vCode) : "",
           site_name: String(site_name || devUid).slice(0, 120),
           tls_fingerprint: String(tls_fingerprint || "").slice(0, 128),
+          ...(Array.isArray(lan_ips) ? { lan_ips: lan_ips.map((x) => String(x || "").trim()).filter(Boolean).slice(0, 12) } : {}),
           scheme: "https",
           ...(compactCams ? { cached_cameras: compactCams } : {}),
         },
@@ -537,6 +539,7 @@ export function createDeviceFleetService({ store, licensing, secrets = null, onD
         ...(vCode ? { claim_code_hash: sha256Hex(vCode) } : {}),
         ...(site_name ? { site_name: String(site_name).slice(0, 120) } : {}),
         ...(tls_fingerprint ? { tls_fingerprint: String(tls_fingerprint).slice(0, 128) } : {}),
+        ...(Array.isArray(lan_ips) ? { lan_ips: lan_ips.map((x) => String(x || "").trim()).filter(Boolean).slice(0, 12) } : {}),
         ...(compactCams ? { cached_cameras: compactCams } : {}),
       };
     }
@@ -605,6 +608,7 @@ export function createDeviceFleetService({ store, licensing, secrets = null, onD
           scheme: "https",
           site_name: String(body.site_name || `WeiLink NVR (${targetUid})`).slice(0, 120),
           tls_fingerprint: String(body.tls_fingerprint || "").slice(0, 128),
+          ...(Array.isArray(body.lan_ips) ? { lan_ips: body.lan_ips.map((x) => String(x || "").trim()).filter(Boolean).slice(0, 12) } : {}),
           online_cameras: Number(body.online_cameras || 0),
           total_cameras: Number(body.total_cameras || 0),
           ...(compactCams ? { cached_cameras: compactCams } : {}),
@@ -628,6 +632,7 @@ export function createDeviceFleetService({ store, licensing, secrets = null, onD
         ...(vCode ? { claim_code_hash: sha256Hex(vCode) } : {}),
         ...(body.site_name ? { site_name: String(body.site_name).slice(0, 120) } : {}),
         ...(body.tls_fingerprint ? { tls_fingerprint: String(body.tls_fingerprint).slice(0, 128) } : {}),
+        ...(Array.isArray(body.lan_ips) ? { lan_ips: body.lan_ips.map((x) => String(x || "").trim()).filter(Boolean).slice(0, 12) } : {}),
         online_cameras: Number(body.online_cameras ?? dev.telemetry_json?.online_cameras ?? 0),
         total_cameras: Number(body.total_cameras ?? dev.telemetry_json?.total_cameras ?? 0),
         ...(compactCams ? { cached_cameras: compactCams } : {}),
@@ -700,6 +705,7 @@ export function createDeviceFleetService({ store, licensing, secrets = null, onD
       ...(vCode ? { claim_code_hash: sha256Hex(vCode) } : {}),
       ...(body.site_name ? { site_name: String(body.site_name).slice(0, 120) } : {}),
       ...(body.tls_fingerprint ? { tls_fingerprint: String(body.tls_fingerprint).slice(0, 128) } : {}),
+      ...(Array.isArray(body.lan_ips) ? { lan_ips: body.lan_ips.map((x) => String(x || "").trim()).filter(Boolean).slice(0, 12) } : {}),
       ...(compactCams ? { cached_cameras: compactCams } : {}),
     };
     const isClaimed = dev.telemetry_json?.claim_status !== "unclaimed";
@@ -750,6 +756,9 @@ export function createDeviceFleetService({ store, licensing, secrets = null, onD
       standalone: false,
       claim_status: dev.telemetry_json?.claim_status || "claimed",
       lan_ip: dev.lan_ip || "",
+      lan_ips: Array.isArray(dev.telemetry_json?.lan_ips)
+        ? dev.telemetry_json.lan_ips
+        : (dev.lan_ip ? [dev.lan_ip] : []),
       vpn_ip: dev.vpn_ip || "",
       web_port: Number(dev.web_port || 3443),
       scheme: dev.telemetry_json?.scheme || "https",

@@ -346,6 +346,9 @@ export function createP2pService({ store, secrets, deviceFleet, stunHost = "127.
         relay_sid: relaySid,
         device_uid: dev.device_uid,
         lan_ip: dev.lan_ip || "",
+        lan_ips: Array.isArray(dev.telemetry_json?.lan_ips)
+          ? dev.telemetry_json.lan_ips
+          : (dev.lan_ip ? [dev.lan_ip] : []),
         vpn_ip: dev.vpn_ip || "",
         web_port: Number(dev.web_port || 3443),
         scheme: dev.telemetry_json?.scheme || "https",
@@ -353,6 +356,81 @@ export function createP2pService({ store, secrets, deviceFleet, stunHost = "127.
         ticket: perm.data.ticket,
         sessionId: perm.data.sessionId,
         iceServers: perm.data.iceServers,
+      },
+    };
+  }
+
+  async function punchMobileP2p(actor, { deviceUid, verificationCode = "", peerCandidates = [], natType = "unknown", natDelta = 0 } = {}, ip = "") {
+    const cleanUid = String(deviceUid || "").trim().toUpperCase();
+    const dev = store.state.devices.find((d) => d.device_uid === cleanUid);
+    if (!dev) return { status: 404, error: "Device not found." };
+    const perm = mintStreamTicket(actor, { deviceId: dev.id, channel: "1", mode: "live", verificationCode }, ip);
+    if (perm.status !== 200) return perm;
+
+    const up = nvrUplinks.get(cleanUid);
+    if (!up || up.socket.destroyed) {
+      return { status: 503, error: `NVR ${cleanUid} is not connected to Vigil signaling uplink.` };
+    }
+
+    const sessionId = perm.data.sessionId;
+    const sessionKey = crypto.randomBytes(32).toString("hex");
+    const reqId = crypto.randomUUID();
+
+    const reply = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        up.pending.delete(reqId);
+        reject(new Error("NVR P2P punch signaling timed out"));
+      }, 6500);
+      up.pending.set(reqId, { resolve, reject, timer });
+      try {
+        up.socket.write(
+          encodeWsTextFrame(
+            JSON.stringify({
+              type: "p2p_punch_req",
+              reqId,
+              offer: {
+                sessionId,
+                sessionKey,
+                peerCandidates: Array.isArray(peerCandidates) ? peerCandidates.slice(0, 24) : [],
+                natType: String(natType || "unknown"),
+                natDelta: Number(natDelta || 0),
+                ttlSec: 900,
+              },
+            })
+          )
+        );
+      } catch (err) {
+        clearTimeout(timer);
+        up.pending.delete(reqId);
+        reject(err);
+      }
+    }).catch((err) => ({ ok: false, error: err?.message || "NVR P2P punch failed" }));
+
+    if (!reply?.ok) {
+      return { status: 502, error: reply?.error || "NVR rejected P2P punch." };
+    }
+
+    const lanIps = Array.isArray(dev.telemetry_json?.lan_ips)
+      ? dev.telemetry_json.lan_ips
+      : (dev.lan_ip ? [dev.lan_ip] : []);
+    return {
+      status: 200,
+      data: {
+        ok: true,
+        mode: "p2p_udp",
+        device_uid: dev.device_uid,
+        session_id: sessionId,
+        session_key: sessionKey,
+        nvr_candidates: Array.isArray(reply.candidates) ? reply.candidates : [],
+        nvr_nat_type: String(reply.natType || "unknown"),
+        nvr_nat_delta: Number(reply.natDelta || 0),
+        http_port: Number(reply.httpPort || 3000),
+        rtsp_port: Number(reply.rtspPort || 8554),
+        upnp_mapped: Boolean(reply.upnpMapped),
+        lan_ip: dev.lan_ip || "",
+        lan_ips: lanIps,
+        vpn_ip: dev.vpn_ip || "",
+        web_port: Number(dev.web_port || 3443),
       },
     };
   }
@@ -436,6 +514,11 @@ export function createP2pService({ store, secrets, deviceFleet, stunHost = "127.
                     headers: msg.headers && typeof msg.headers === "object" ? msg.headers : {},
                     body: msg.bodyB64 ? Buffer.from(msg.bodyB64, "base64") : Buffer.alloc(0),
                   });
+                } else if (msg?.type === "p2p_punch_res" && msg.reqId && uplink.pending.has(msg.reqId)) {
+                  const p = uplink.pending.get(msg.reqId);
+                  uplink.pending.delete(msg.reqId);
+                  clearTimeout(p.timer);
+                  p.resolve(msg);
                 }
               } catch {}
             }
@@ -514,6 +597,7 @@ export function createP2pService({ store, secrets, deviceFleet, stunHost = "127.
     mintRelaySession,
     resolveRelaySession,
     bootstrapMobileP2p,
+    punchMobileP2p,
     getStunPort: () => boundStunPort,
   };
 }
