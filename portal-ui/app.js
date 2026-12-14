@@ -1,3 +1,91 @@
+const DEFAULT_PUBLIC_PROFILE = {
+  company_name: "Aief Business Solutions Private Limited",
+  brand_name: "ABSNet Vigil",
+  tagline: "Enterprise AI Surveillance, Cloud NVR Relay & Unified Physical Security",
+  about_text:
+    "Centralized multi-site VMS, Face Recognition, ANPR, Access Control, VDP Intercom, and Biometric Attendance — built for Zero-VPN remote monitoring and air-gapped deployments.",
+  support_email: "support@absnet.in",
+  support_phone: "",
+  whatsapp_number: "",
+  website: "https://vigil.absnet.in",
+  address: "Enterprise Security & AI Surveillance Solutions · India",
+  support_hours: "Mon–Sat · 9:30 AM – 6:30 PM IST",
+  pricing_plans: [
+    {
+      id: "trial",
+      name: "7-Day Free Trial",
+      badge: "Instant Start",
+      channels: "Up to 32 CH",
+      monthlyPrice: "Free",
+      yearlyPrice: "7 Days",
+      monthlyPeriod: "trial",
+      yearlyPeriod: "no card needed",
+      featured: false,
+      description: "Every new ABSNet NVR starts with a hardware-anchored 7-day full evaluation license.",
+      features: [
+        "Up to 32 IP / NVR camera channels",
+        "Zero-VPN WSS cloud relay & Mobile App",
+        "Face ID Recognition & ANPR detection",
+        "Upgrade anytime online or via VGL1. key",
+      ],
+    },
+    {
+      id: "starter",
+      name: "Starter NVR",
+      badge: "Small Sites",
+      channels: "8 Channels",
+      monthlyPrice: "₹999",
+      yearlyPrice: "₹9,999",
+      monthlyPeriod: "/ month",
+      yearlyPeriod: "/ year · Save 17%",
+      featured: false,
+      description: "Built for retail shops, clinics, offices, and single-site perimeter monitoring.",
+      features: [
+        "Up to 8 IP / NVR camera channels",
+        "Full-grid Android app & Web live view",
+        "Motion, Face ID & Push alert snapshots",
+        "RS256 cloud sync with 30-day offline grace",
+      ],
+    },
+    {
+      id: "business",
+      name: "Business Pro",
+      badge: "Most Popular",
+      channels: "16 Channels",
+      monthlyPrice: "₹1,999",
+      yearlyPrice: "₹19,999",
+      monthlyPeriod: "/ month",
+      yearlyPeriod: "/ year · Save 17%",
+      featured: true,
+      description: "Ideal for warehouses, schools, hotels, and multi-operator security teams.",
+      features: [
+        "Up to 16 camera channels + Access Control",
+        "Multi-user sharing with role permissions",
+        "Live ANPR number plate log & watchlists",
+        "Priority WSS relay & remote playback",
+      ],
+    },
+    {
+      id: "enterprise",
+      name: "Enterprise & Air-Gap",
+      badge: "32–256 CH",
+      channels: "32–256 CH",
+      monthlyPrice: "₹3,499",
+      yearlyPrice: "₹34,999",
+      monthlyPeriod: "/ month",
+      yearlyPeriod: "/ year · Lifetime Opt.",
+      featured: false,
+      description: "Scalable commercial & government security with offline VGL1. cryptographic keys.",
+      features: [
+        "32 to 256 camera channels per NVR node",
+        "Air-Gap Offline VGL1. & Lifetime keys",
+        "VDP SIP Intercom & Biometric Attendance",
+        "Custom branding, OpenAPI & SLA support",
+      ],
+    },
+  ],
+};
+
 const state = {
   user: null,
   orgs: [],
@@ -8,6 +96,8 @@ const state = {
   users: [],
   licenses: [],
   offlineKeys: [],
+  publicProfile: DEFAULT_PUBLIC_PROFILE,
+  billingCycle: "yearly",
   nvrSearch: "",
   nvrFilter: "all",
   userSearch: "",
@@ -925,8 +1015,139 @@ async function enterPortal(meData) {
     !["super_admin", "partner_admin", "org_owner"].includes(state.user.role)
   );
   $("shareNvrForm")?.classList.toggle("hidden", state.user.role === "viewer");
+  $("companyProfileForm")?.classList.toggle("hidden", state.user.role !== "super_admin");
+  populateCompanyProfileForm(state.publicProfile);
 
   await refreshAll();
+}
+
+function renderLandingProfile(profile = state.publicProfile) {
+  const p = { ...DEFAULT_PUBLIC_PROFILE, ...(profile || {}) };
+  state.publicProfile = p;
+  if ($("landingBrandName")) $("landingBrandName").textContent = p.brand_name || "ABSNet Vigil";
+  if ($("landingCompanyBadge")) $("landingCompanyBadge").textContent = p.company_name || "Aief Business Solutions Private Limited";
+  if ($("landingTagline")) $("landingTagline").textContent = p.tagline || DEFAULT_PUBLIC_PROFILE.tagline;
+  if ($("landingAboutText")) $("landingAboutText").textContent = p.about_text || DEFAULT_PUBLIC_PROFILE.about_text;
+  if ($("landingCompanyName")) $("landingCompanyName").textContent = p.company_name || DEFAULT_PUBLIC_PROFILE.company_name;
+  if ($("landingSupportHours")) $("landingSupportHours").textContent = p.support_hours || DEFAULT_PUBLIC_PROFILE.support_hours;
+  if ($("landingAddress")) $("landingAddress").textContent = p.address || DEFAULT_PUBLIC_PROFILE.address;
+  if ($("landingFooterCompany")) $("landingFooterCompany").textContent = `© ${p.company_name || "Aief Business Solutions Private Limited"} · ${p.brand_name || "ABSNet Vigil"}`;
+
+  const grid = $("landingPricingGrid");
+  if (grid) {
+    grid.textContent = "";
+    const plans = Array.isArray(p.pricing_plans) && p.pricing_plans.length ? p.pricing_plans : DEFAULT_PUBLIC_PROFILE.pricing_plans;
+    const isYearly = state.billingCycle === "yearly";
+    for (const plan of plans) {
+      const card = document.createElement("article");
+      card.className = `pricing-card${plan.featured ? " featured" : ""}`;
+
+      const top = document.createElement("div");
+      top.className = "pricing-top";
+      const h3 = document.createElement("h3");
+      h3.textContent = plan.name;
+      const badge = document.createElement("span");
+      badge.className = `badge ${plan.featured ? "info" : "muted"}`;
+      badge.textContent = plan.channels || plan.badge || "";
+      top.append(h3, badge);
+
+      const priceRow = document.createElement("div");
+      priceRow.className = "pricing-price-row";
+      const amt = document.createElement("span");
+      amt.className = "pricing-amount";
+      amt.textContent = isYearly ? (plan.yearlyPrice || plan.monthlyPrice) : (plan.monthlyPrice || plan.yearlyPrice);
+      const per = document.createElement("span");
+      per.className = "pricing-period";
+      per.textContent = isYearly ? (plan.yearlyPeriod || "/ year") : (plan.monthlyPeriod || "/ month");
+      priceRow.append(amt, per);
+
+      const desc = document.createElement("p");
+      desc.className = "pricing-desc";
+      desc.textContent = plan.description || "";
+
+      const ul = document.createElement("ul");
+      ul.className = "pricing-features";
+      for (const feat of plan.features || []) {
+        const li = document.createElement("li");
+        li.textContent = feat;
+        ul.appendChild(li);
+      }
+
+      const btn = document.createElement("a");
+      btn.className = `btn ${plan.featured ? "primary" : "secondary"}`;
+      btn.href = plan.id === "trial" ? "#landingLoginCard" : "#landing-contact";
+      btn.textContent = plan.id === "trial" ? "Start Free Trial" : `Choose ${plan.name}`;
+      if (plan.id === "trial") {
+        btn.addEventListener("click", (e) => {
+          e.preventDefault();
+          $("landingLoginCard")?.scrollIntoView({ behavior: "smooth", block: "center" });
+          $("loginEmail")?.focus();
+        });
+      }
+
+      card.append(top, priceRow, desc, ul, btn);
+      grid.appendChild(card);
+    }
+  }
+
+  const actWrap = $("landingContactActions");
+  if (actWrap) {
+    actWrap.textContent = "";
+    const addLink = (label, href, cls = "btn secondary", external = false) => {
+      const a = document.createElement("a");
+      a.className = cls;
+      a.textContent = label;
+      a.href = href;
+      if (external) {
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+      }
+      actWrap.appendChild(a);
+    };
+    if (p.support_email) addLink(`Email: ${p.support_email}`, `mailto:${p.support_email}`, "btn primary");
+    if (p.support_phone) addLink(`Call Sales: ${p.support_phone}`, `tel:${p.support_phone.replace(/\s+/g, "")}`, "btn secondary");
+    if (p.whatsapp_number) {
+      const waDigits = String(p.whatsapp_number).replace(/[^\d]/g, "");
+      if (waDigits) addLink(`WhatsApp: ${p.whatsapp_number}`, `https://wa.me/${waDigits}`, "btn secondary", true);
+    }
+    if (p.website) addLink(`Portal: ${p.website.replace(/^https?:\/\//i, "")}`, p.website, "btn secondary", true);
+    const signInBtn = document.createElement("button");
+    signInBtn.type = "button";
+    signInBtn.className = actWrap.children.length ? "btn secondary" : "btn primary";
+    signInBtn.textContent = "Sign In to Manage Licenses";
+    signInBtn.addEventListener("click", () => {
+      $("landingLoginCard")?.scrollIntoView({ behavior: "smooth", block: "center" });
+      $("loginEmail")?.focus();
+    });
+    actWrap.appendChild(signInBtn);
+  }
+}
+
+function populateCompanyProfileForm(profile = state.publicProfile) {
+  const p = { ...DEFAULT_PUBLIC_PROFILE, ...(profile || {}) };
+  if ($("cpCompanyName")) $("cpCompanyName").value = p.company_name || "";
+  if ($("cpBrandName")) $("cpBrandName").value = p.brand_name || "";
+  if ($("cpTagline")) $("cpTagline").value = p.tagline || "";
+  if ($("cpAboutText")) $("cpAboutText").value = p.about_text || "";
+  if ($("cpSupportPhone")) $("cpSupportPhone").value = p.support_phone || "";
+  if ($("cpWhatsappNumber")) $("cpWhatsappNumber").value = p.whatsapp_number || "";
+  if ($("cpSupportEmail")) $("cpSupportEmail").value = p.support_email || "";
+  if ($("cpWebsite")) $("cpWebsite").value = p.website || "";
+  if ($("cpAddress")) $("cpAddress").value = p.address || "";
+  if ($("cpSupportHours")) $("cpSupportHours").value = p.support_hours || "";
+}
+
+async function loadPublicLandingProfile() {
+  renderLandingProfile(state.publicProfile);
+  try {
+    const res = await fetch("/api/public/company-profile", { credentials: "same-origin" });
+    if (!res.ok) return;
+    const data = await res.json();
+    if (data?.profile) {
+      renderLandingProfile(data.profile);
+      populateCompanyProfileForm(data.profile);
+    }
+  } catch {}
 }
 
 $("loginForm").addEventListener("submit", async (e) => {
@@ -1288,7 +1509,45 @@ $("verifyAuditBtn").addEventListener("click", async () => {
   }
 });
 
-// Auto-resume session if already logged in
+$("landingSignInBtn")?.addEventListener("click", () => {
+  $("landingLoginCard")?.scrollIntoView({ behavior: "smooth", block: "center" });
+  $("loginEmail")?.focus();
+});
+
+$("billingToggleMonthly")?.addEventListener("click", () => {
+  state.billingCycle = "monthly";
+  $("billingToggleMonthly")?.classList.add("active");
+  $("billingToggleYearly")?.classList.remove("active");
+  renderLandingProfile(state.publicProfile);
+});
+
+$("billingToggleYearly")?.addEventListener("click", () => {
+  state.billingCycle = "yearly";
+  $("billingToggleYearly")?.classList.add("active");
+  $("billingToggleMonthly")?.classList.remove("active");
+  renderLandingProfile(state.publicProfile);
+});
+
+$("companyProfileForm")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    const fd = new FormData(e.target);
+    const body = Object.fromEntries(fd);
+    const r = await api("/api/v1/company-profile", { method: "PUT", body });
+    if (r?.profile) {
+      renderLandingProfile(r.profile);
+      populateCompanyProfileForm(r.profile);
+    }
+    if ($("companyProfileStatus")) $("companyProfileStatus").textContent = "Public company info saved & updated live.";
+    showToast("Company landing profile updated", "ok");
+  } catch (err) {
+    if ($("companyProfileStatus")) $("companyProfileStatus").textContent = err.message;
+    showToast(err.message, "error");
+  }
+});
+
+// Load public company profile & auto-resume session if already logged in
+loadPublicLandingProfile();
 api("/api/v1/auth/me").then((me) => {
   if (!me.user?.must_change_password) enterPortal(me);
 }).catch(() => {});

@@ -10,33 +10,206 @@
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
-  <div id="loginView" class="auth-shell">
-    <div class="auth-card">
-      <div class="brand-row">
-        <span class="brand-badge">V</span>
-        <div>
-          <h1>Vigil Portal</h1>
-          <p class="muted">Unified VMS · Access Control · VDP · Biometric Attendance</p>
+  <div id="loginView" class="landing-shell">
+    <header class="landing-nav">
+      <div class="landing-nav-inner">
+        <a href="#loginView" class="brand-row landing-brand">
+          <span class="brand-badge">V</span>
+          <div class="brand-text">
+            <strong id="landingBrandName">ABSNet Vigil</strong>
+            <span id="landingCompanyBadge" class="muted small">Aief Business Solutions Private Limited</span>
+          </div>
+        </a>
+        <nav class="landing-links" aria-label="Landing sections">
+          <a href="#landing-features">Capabilities</a>
+          <a href="#landing-pricing">Pricing</a>
+          <a href="#landing-contact">Contact</a>
+        </nav>
+        <div class="landing-nav-cta">
+          <button type="button" id="landingSignInBtn" class="btn primary sm">Console Sign In</button>
         </div>
       </div>
+    </header>
 
-      <form id="loginForm" class="stack">
-        <label>Username or Email <input id="loginEmail" type="text" required autocomplete="username" placeholder="admin or admin@vigil-portal.local" /></label>
-        <label>Password <input id="loginPassword" type="password" required autocomplete="current-password" /></label>
-        <label id="totpWrap" class="hidden">MFA TOTP Code <input id="loginTotp" type="text" inputmode="numeric" maxlength="6" placeholder="123456" /></label>
-        <button type="submit" class="btn primary">Sign In</button>
-      </form>
+    <main class="landing-main">
+      <section class="landing-hero">
+        <div class="hero-copy">
+          <span class="hero-eyebrow">Zero-VPN WSS Cloud Relay · AI VMS · Air-Gap Licensing</span>
+          <h1>Unified AI Surveillance &amp; NVR Control Plane</h1>
+          <p id="landingTagline" class="hero-lead">Enterprise AI Surveillance, Cloud NVR Relay &amp; Unified Physical Security</p>
+          <p id="landingAboutText" class="hero-sub">Centralized multi-site VMS, Face Recognition, ANPR, Access Control, VDP Intercom, and Biometric Attendance — built for Zero-VPN remote monitoring and air-gapped deployments.</p>
+          <div class="hero-cta">
+            <a href="#landing-pricing" class="btn primary">View Plans &amp; Pricing</a>
+            <a href="#landing-contact" class="btn secondary">Contact Sales</a>
+          </div>
+          <div class="hero-stats">
+            <div class="stat-pill">
+              <strong>8–256 CH</strong>
+              <span>Scaled NVR &amp; IPC Channels</span>
+            </div>
+            <div class="stat-pill">
+              <strong>Face ID + ANPR</strong>
+              <span>Built-in Edge &amp; GPU AI</span>
+            </div>
+            <div class="stat-pill">
+              <strong>WSS Relay</strong>
+              <span>Zero-VPN Remote Live Grid</span>
+            </div>
+            <div class="stat-pill">
+              <strong>RS256 + VGL1.</strong>
+              <span>Cloud &amp; Air-Gap Licensing</span>
+            </div>
+          </div>
+        </div>
 
-      <div id="pwRotateBox" class="stack hidden">
-        <h3>Rotate Initial Administrator Password</h3>
-        <form id="rotatePwForm" class="stack">
-          <label>New Password (12+ chars, A-Z/a-z/0-9/symbol) <input id="newAdminPw" type="password" required minlength="12" /></label>
-          <button type="submit" class="btn primary">Update Password</button>
-        </form>
+        <div class="hero-auth">
+          <div id="landingLoginCard" class="auth-card">
+            <div class="brand-row">
+              <span class="brand-badge">V</span>
+              <div>
+                <h2>Vigil Console Sign In</h2>
+                <p class="muted">Manage NVRs, Users, Cloud Relay &amp; Licenses</p>
+              </div>
+            </div>
+
+            <form id="loginForm" class="stack">
+              <label>Username or Email <input id="loginEmail" type="text" required autocomplete="username" placeholder="admin or admin@vigil-portal.local" /></label>
+              <label>Password <input id="loginPassword" type="password" required autocomplete="current-password" /></label>
+              <label id="totpWrap" class="hidden">MFA TOTP Code <input id="loginTotp" type="text" inputmode="numeric" maxlength="6" placeholder="123456" /></label>
+              <button type="submit" class="btn primary">Sign In to Console</button>
+            </form>
+
+            <div id="pwRotateBox" class="stack hidden">
+              <h3>Rotate Initial Administrator Password</h3>
+              <form id="rotatePwForm" class="stack">
+                <label>New Password (12+ chars, A-Z/a-z/0-9/symbol) <input id="newAdminPw" type="password" required minlength="12" /></label>
+                <button type="submit" class="btn primary">Update Password</button>
+              </form>
+            </div>
+
+            <p id="authError" class="error-text hidden"></p>
+            <p class="muted small auth-footnote">Every new ABSNet NVR activates a 7-day full evaluation trial automatically upon startup.</p>
+          </div>
+        </div>
+      </section>
+
+      <section id="landing-features" class="landing-section">
+        <div class="section-head">
+          <span class="section-kicker">Platform Architecture</span>
+          <h2>Everything needed for modern enterprise security</h2>
+          <p class="muted">Connect local Windows or Linux ABSNet NVRs cleanly without router port-forwarding or manual VPN setups.</p>
+        </div>
+        <div class="feature-grid">
+          <article class="feature-card">
+            <div class="feature-icon">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="8" r="4" />
+                <path d="M5 20a7 7 0 0 1 14 0" />
+                <path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2" />
+              </svg>
+            </div>
+            <h3>AI Face Recognition &amp; ANPR</h3>
+            <p class="muted">DirectML GPU &amp; Edge ONNX inference with unknown-visitor capture timelines, watchlists, and instant number-plate recognition.</p>
+          </article>
+          <article class="feature-card">
+            <div class="feature-icon">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+                <path d="M9 12l2 2 4-4" />
+              </svg>
+            </div>
+            <h3>Zero-VPN Encrypted WSS Relay</h3>
+            <p class="muted">Outbound TLS 1.2+ WebSocket tunnel streams fMP4 HLS &amp; WebRTC directly behind CGNAT firewalls without opening inbound router ports.</p>
+          </article>
+          <article class="feature-card">
+            <div class="feature-icon">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3" y="3" width="8" height="8" rx="1.5" />
+                <rect x="13" y="3" width="8" height="8" rx="1.5" />
+                <rect x="3" y="13" width="8" height="8" rx="1.5" />
+                <rect x="13" y="13" width="8" height="8" rx="1.5" />
+              </svg>
+            </div>
+            <h3>Full-Grid Android Mobile App</h3>
+            <p class="muted">1, 4, 8, 16, 32, or All selected cameras run live together on mobile with QR Verify-Code binding, remote playback, and push alerts.</p>
+          </article>
+          <article class="feature-card">
+            <div class="feature-icon">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="7.5" cy="15.5" r="5.5" />
+                <path d="M21 2l-9.6 9.6M15.5 7.5L19 11" />
+              </svg>
+            </div>
+            <h3>Cloud &amp; Offline Air-Gap Keys</h3>
+            <p class="muted">Grant 7-day trials, 1M/3M/6M/1Y plans, lifetime nodes, channel caps, or hardware-locked VGL1. RSA keys with instant WSS push.</p>
+          </article>
+          <article class="feature-card">
+            <div class="feature-icon">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="4" y="11" width="16" height="10" rx="2" />
+                <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+              </svg>
+            </div>
+            <h3>Access Control, VDP &amp; Attendance</h3>
+            <p class="muted">ISUP 5.0 &amp; ONVIF Profile A/C remote door unlock, anti-passback interlocks, SIP video intercom calls, and payroll CSV attendance exports.</p>
+          </article>
+          <article class="feature-card">
+            <div class="feature-icon">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                <polyline points="14 2 14 8 20 8" />
+                <line x1="9" y1="15" x2="15" y2="15" />
+              </svg>
+            </div>
+            <h3>Multi-Tenant &amp; Tamper-Evident Audit</h3>
+            <p class="muted">Isolated organization scopes, granular device sharing, MFA TOTP security, and cryptographically chained SHA-256 audit ledgers.</p>
+          </article>
+        </div>
+      </section>
+
+      <section id="landing-pricing" class="landing-section">
+        <div class="pricing-header">
+          <div class="section-head">
+            <span class="section-kicker">Transparent NVR Licensing</span>
+            <h2>Flexible channel plans for every site size</h2>
+            <p class="muted">Strict per-node channel licensing prevents unauthorized camera overages and syncs upgrades live via WSS or VGL1. keys.</p>
+          </div>
+          <div class="billing-toggle" role="group" aria-label="Billing cycle">
+            <button type="button" id="billingToggleMonthly" class="toggle-btn">Monthly</button>
+            <button type="button" id="billingToggleYearly" class="toggle-btn active">Yearly <span class="save-pill">Save 17%</span></button>
+          </div>
+        </div>
+        <div id="landingPricingGrid" class="pricing-grid"></div>
+      </section>
+
+      <section id="landing-contact" class="landing-section">
+        <div class="contact-banner">
+          <div class="contact-copy">
+            <span class="section-kicker">Company &amp; Support Desk</span>
+            <h2 id="landingCompanyName">Aief Business Solutions Private Limited</h2>
+            <p id="landingContactSummary" class="muted">Need more camera channels, partner reseller onboarding, air-gapped VGL1. keys, or custom enterprise branding? Reach out directly to our licensing &amp; deployment desk.</p>
+            <div class="contact-meta-grid">
+              <div class="meta-item">
+                <span class="muted small">Support Hours</span>
+                <strong id="landingSupportHours">Mon–Sat · 9:30 AM – 6:30 PM IST</strong>
+              </div>
+              <div class="meta-item">
+                <span class="muted small">Office &amp; Coverage</span>
+                <strong id="landingAddress">Enterprise Security &amp; AI Surveillance Solutions · India</strong>
+              </div>
+            </div>
+          </div>
+          <div id="landingContactActions" class="contact-actions"></div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="landing-footer">
+      <div class="landing-footer-inner">
+        <span id="landingFooterCompany">© Aief Business Solutions Private Limited · ABSNet Vigil Portal</span>
+        <span class="muted small">RS256 Hardware-Locked Licensing · TLS 1.2+ · Zero-VPN Cloud Relay</span>
       </div>
-
-      <p id="authError" class="error-text hidden"></p>
-    </div>
+    </footer>
   </div>
 
   <div id="appShell" class="app-layout hidden">
@@ -453,6 +626,27 @@
           <h3>Issued Air-Gap Offline Keys (VGL1.)</h3>
           <div id="offlineKeysTable" class="table-wrap"></div>
         </div>
+
+        <form id="companyProfileForm" class="card stack hidden">
+          <h3>Company Information &amp; Public Landing Page Settings</h3>
+          <p class="muted small">Displayed publicly on the Vigil Portal landing page and inside NVR channel-limit upgrade alerts.</p>
+          <div class="grid-2">
+            <label>Company Legal Name <input id="cpCompanyName" name="companyName" required /></label>
+            <label>Portal Brand Name <input id="cpBrandName" name="brandName" required /></label>
+            <label>Tagline <input id="cpTagline" name="tagline" /></label>
+            <label>Support Hours <input id="cpSupportHours" name="supportHours" /></label>
+            <label>Support Phone <input id="cpSupportPhone" name="supportPhone" placeholder="+91-..." /></label>
+            <label>WhatsApp Number <input id="cpWhatsappNumber" name="whatsappNumber" placeholder="+91-..." /></label>
+            <label>Support Email <input id="cpSupportEmail" name="supportEmail" type="email" /></label>
+            <label>Website URL <input id="cpWebsite" name="website" placeholder="https://vigil.absnet.in" /></label>
+          </div>
+          <label>Office Address / Coverage <input id="cpAddress" name="address" /></label>
+          <label>About Summary <textarea id="cpAboutText" name="aboutText" rows="2"></textarea></label>
+          <div class="row-gap">
+            <button type="submit" class="btn primary">Save Public Company Info</button>
+            <span id="companyProfileStatus" class="muted small"></span>
+          </div>
+        </form>
       </section>
 
       <section id="tab-security" class="tab-panel hidden">

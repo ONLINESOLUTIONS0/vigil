@@ -5,7 +5,7 @@ import https from "node:https";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createMysqlAdapter } from "./db/mysql-adapter.js";
-import { createPortalStore } from "./db/store.js";
+import { createPortalStore, DEFAULT_PRICING_PLANS } from "./db/store.js";
 import { verifyIsapiWebhookSignature } from "./gateways/isapi-onvif-adapter.js";
 import { createIsup5Gateway } from "./gateways/isup5-gateway.js";
 import { createVdpSipGateway } from "./gateways/vdp-sip-gateway.js";
@@ -181,6 +181,26 @@ export async function createVigilPortalApp({
 
   const authRateLimit = createRateLimiter({ windowMs: 60_000, max: 30 });
 
+  function buildPublicCompanyProfile() {
+    const cp = store.state.company_profile || {};
+    const plans = Array.isArray(cp.pricingPlans) && cp.pricingPlans.length ? cp.pricingPlans : DEFAULT_PRICING_PLANS;
+    return {
+      company_name: cp.name || "Aief Business Solutions Private Limited",
+      brand_name: cp.brandName || "ABSNet Vigil",
+      tagline: cp.tagline || "Enterprise AI Surveillance, Cloud NVR Relay & Unified Physical Security",
+      about_text:
+        cp.aboutText ||
+        "Centralized multi-site VMS, Face Recognition, ANPR, Access Control, VDP Intercom, and Biometric Attendance — built for Zero-VPN remote monitoring and air-gapped deployments.",
+      support_phone: cp.supportPhone || "",
+      whatsapp_number: cp.whatsappNumber || "",
+      support_email: cp.supportEmail || "",
+      website: cp.website || "https://vigil.absnet.in",
+      address: cp.address || "Enterprise Security & AI Surveillance Solutions · India",
+      support_hours: cp.supportHours || "Mon–Sat · 9:30 AM – 6:30 PM IST",
+      pricing_plans: plans,
+    };
+  }
+
   function buildAuthCookies(req, { accessToken, refreshToken }) {
     const isHttps = Boolean(req.socket?.encrypted || req.headers?.["x-forwarded-proto"] === "https");
     const secFlag = isHttps ? "; Secure" : "";
@@ -308,18 +328,9 @@ export async function createVigilPortalApp({
         return;
       }
       if (req.method === "GET" && pathname === "/api/public/company-profile") {
-        const cp = store.state.company_profile || {};
         return sendJson(req, res, 200, {
           ok: true,
-          profile: {
-            company_name: cp.name || "Vigil Security Systems",
-            tagline: cp.tagline || "Unified Physical Security & Control Plane",
-            about_text: cp.tagline || "Vigil Portal — Enterprise VMS, Access Control & Remote Surveillance",
-            support_phone: cp.supportPhone || "",
-            support_email: cp.supportEmail || "",
-            website: cp.website || "https://vigil.absnet.in",
-            support_hours: "Mon-Sat · 9:30 AM - 6:30 PM",
-          },
+          profile: buildPublicCompanyProfile(),
         });
       }
 
@@ -828,6 +839,59 @@ export async function createVigilPortalApp({
       if (req.method === "POST" && pathname === "/api/v1/ota/releases") {
         const r = licensing.publishOtaRelease(actor, body, ip);
         return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+      if (req.method === "GET" && pathname === "/api/v1/company-profile") {
+        return sendJson(req, res, 200, { ok: true, profile: buildPublicCompanyProfile() });
+      }
+      if (req.method === "PUT" && pathname === "/api/v1/company-profile") {
+        if (actor.role !== "super_admin") {
+          return sendJson(req, res, 403, { error: "Only super_admin can update public company profile." });
+        }
+        const cp = store.state.company_profile || {};
+        const pick = (a, b, fb = "") => {
+          const val = a !== undefined ? a : b;
+          return val !== undefined ? String(val).trim().slice(0, 500) : fb;
+        };
+        cp.name = pick(body.companyName, body.company_name, cp.name);
+        cp.brandName = pick(body.brandName, body.brand_name, cp.brandName);
+        cp.tagline = pick(body.tagline, body.tagline, cp.tagline);
+        cp.aboutText = pick(body.aboutText, body.about_text, cp.aboutText);
+        cp.supportPhone = pick(body.supportPhone, body.support_phone, cp.supportPhone);
+        cp.whatsappNumber = pick(body.whatsappNumber, body.whatsapp_number, cp.whatsappNumber);
+        cp.supportEmail = pick(body.supportEmail, body.support_email, cp.supportEmail);
+        cp.website = pick(body.website, body.website, cp.website);
+        cp.address = pick(body.address, body.address, cp.address);
+        cp.supportHours = pick(body.supportHours, body.support_hours, cp.supportHours);
+        if (Array.isArray(body.pricingPlans || body.pricing_plans)) {
+          const rawPlans = body.pricingPlans || body.pricing_plans;
+          if (rawPlans.length > 0 && rawPlans.length <= 8) {
+            cp.pricingPlans = rawPlans.map((p) => ({
+              id: String(p.id || "plan").slice(0, 32),
+              name: String(p.name || "Plan").slice(0, 64),
+              badge: String(p.badge || "").slice(0, 32),
+              channels: String(p.channels || "").slice(0, 32),
+              monthlyPrice: String(p.monthlyPrice || "").slice(0, 32),
+              yearlyPrice: String(p.yearlyPrice || "").slice(0, 32),
+              monthlyPeriod: String(p.monthlyPeriod || "/ month").slice(0, 32),
+              yearlyPeriod: String(p.yearlyPeriod || "/ year").slice(0, 32),
+              featured: Boolean(p.featured),
+              description: String(p.description || "").slice(0, 220),
+              features: Array.isArray(p.features) ? p.features.slice(0, 8).map((f) => String(f).slice(0, 120)) : [],
+            }));
+          }
+        }
+        store.state.company_profile = cp;
+        store.markDirty("company_profile");
+        appendAuditEntry(store, {
+          orgId: actor.org_id,
+          actorUserId: actor.id,
+          actorEmail: actor.email,
+          actorIp: ip,
+          action: "company_profile_update",
+          targetRef: "company_profile",
+          outcome: "success",
+        });
+        return sendJson(req, res, 200, { ok: true, profile: buildPublicCompanyProfile() });
       }
 
       // P2P Zero-VPN Stream Tickets

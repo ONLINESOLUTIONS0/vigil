@@ -517,6 +517,30 @@ test("Full E2E: HTTP/HTTPS + Auth + Legacy NVR + ISUP 5.0 TLS + STUN/WS P2P + VD
       const cpRes = await reqRaw(`${httpsBase}/api/public/company-profile`);
       assert.equal(cpRes.status, 200);
       assert.ok(cpRes.json.profile.company_name);
+      assert.ok(Array.isArray(cpRes.json.profile.pricing_plans) && cpRes.json.profile.pricing_plans.length >= 4);
+
+      const cpUpd = await reqRaw(`${httpsBase}/api/v1/company-profile`, {
+        method: "PUT",
+        headers: { Authorization: `Bearer ${bearer}` },
+        body: {
+          companyName: "Aief Business Solutions Private Limited",
+          supportPhone: "+91-9876543210",
+          supportEmail: "sales@absnet.in",
+        },
+      });
+      assert.equal(cpUpd.status, 200);
+      assert.equal(cpUpd.json.profile.support_phone, "+91-9876543210");
+
+      const cpAfter = await reqRaw(`${httpsBase}/api/public/company-profile`);
+      assert.equal(cpAfter.json.profile.support_phone, "+91-9876543210");
+      assert.equal(cpAfter.json.profile.support_email, "sales@absnet.in");
+
+      const cpDenied = await reqRaw(`${httpsBase}/api/v1/company-profile`, {
+        method: "PUT",
+        headers: { Authorization: `Bearer ${mobTok}` },
+        body: { companyName: "Unauthorized" },
+      });
+      assert.equal(cpDenied.status, 403);
 
       // Verify Online Cloud Licensing API (plan/channel/status updates + instant WSS push + enriched tables)
       const grantTrial = await reqRaw(`${httpsBase}/api/v1/licenses/grant`, {
