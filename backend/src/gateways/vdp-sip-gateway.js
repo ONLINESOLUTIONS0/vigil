@@ -47,6 +47,10 @@ export function createVdpSipGateway({ store, onDoorUnlockRequest = null }) {
   }
 
   function processSipPacket(rawText, rinfo) {
+    const nowMs = Date.now();
+    for (const [k, v] of registrations.entries()) {
+      if (nowMs > v.expiresAt) registrations.delete(k);
+    }
     const { startLine, headers } = parseSipHeaders(rawText);
     const method = startLine.split(" ")[0]?.toUpperCase() || "";
     const callId = headers["call-id"] || crypto.randomUUID();
@@ -72,8 +76,16 @@ export function createVdpSipGateway({ store, onDoorUnlockRequest = null }) {
       const callerExt = extractSipUriUser(headers.from);
       const calleeExt = extractSipUriUser(headers.to);
       const reg = registrations.get(callerExt);
-      if (!reg) {
+      if (!reg || nowMs > reg.expiresAt) {
+        registrations.delete(callerExt);
         return buildSipResponse(403, "Unregistered Door Station", headers);
+      }
+      if (reg.ip && reg.ip !== rinfo.address) {
+        return buildSipResponse(403, "Source IP Mismatch", headers);
+      }
+      if (activeCalls.size >= 500) {
+        const oldest = activeCalls.keys().next().value;
+        if (oldest) activeCalls.delete(oldest);
       }
       activeCalls.set(callId, {
         callId,
@@ -95,8 +107,9 @@ export function createVdpSipGateway({ store, onDoorUnlockRequest = null }) {
         status: "ring",
         started_at: new Date().toISOString(),
       });
+      const maxEventId = store.state.acs_attendance_events.reduce((m, x) => Math.max(m, Number(x.id) || 0), 0);
       store.state.acs_attendance_events.unshift({
-        id: store.state.acs_attendance_events.length + 1,
+        id: maxEventId + 1,
         org_id: reg.orgId,
         device_id: reg.deviceId,
         door_id: reg.doorId,
@@ -110,13 +123,17 @@ export function createVdpSipGateway({ store, onDoorUnlockRequest = null }) {
         payload_json: { callId, callerExt, calleeExt },
       });
       store.markDirty("vdp_calls");
+      store.markDirty("acs_attendance_events");
       return buildSipResponse(180, "Ringing", headers);
     }
 
     if (method === "BYE") {
       activeCalls.delete(callId);
       const rec = store.state.vdp_calls.find((c) => c.id === callId);
-      if (rec) rec.status = "ended";
+      if (rec) {
+        rec.status = "ended";
+        store.markDirty("vdp_calls");
+      }
       return buildSipResponse(200, "OK", headers);
     }
 

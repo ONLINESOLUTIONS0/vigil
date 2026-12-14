@@ -3,6 +3,81 @@ import fs from "node:fs";
 import path from "node:path";
 import { hashPassword } from "../security/passwords.js";
 
+export const DEFAULT_PRICING_PLANS = [
+  {
+    id: "trial",
+    name: "7-Day Free Trial",
+    badge: "Instant Start",
+    channels: "Up to 32 CH",
+    monthlyPrice: "Free",
+    yearlyPrice: "7 Days",
+    monthlyPeriod: "trial",
+    yearlyPeriod: "no card needed",
+    featured: false,
+    description: "Every new ABSNet NVR starts with a hardware-anchored 7-day full evaluation license.",
+    features: [
+      "Up to 32 IP / NVR camera channels",
+      "Zero-VPN WSS cloud relay & Mobile App",
+      "Face ID Recognition & ANPR detection",
+      "Upgrade anytime online or via VGL1. key",
+    ],
+  },
+  {
+    id: "starter",
+    name: "Starter NVR",
+    badge: "Small Sites",
+    channels: "8 Channels",
+    monthlyPrice: "₹999",
+    yearlyPrice: "₹9,999",
+    monthlyPeriod: "/ month",
+    yearlyPeriod: "/ year · Save 17%",
+    featured: false,
+    description: "Built for retail shops, clinics, offices, and single-site perimeter monitoring.",
+    features: [
+      "Up to 8 IP / NVR camera channels",
+      "Full-grid Android app & Web live view",
+      "Motion, Face ID & Push alert snapshots",
+      "RS256 cloud sync with 30-day offline grace",
+    ],
+  },
+  {
+    id: "business",
+    name: "Business Pro",
+    badge: "Most Popular",
+    channels: "16 Channels",
+    monthlyPrice: "₹1,999",
+    yearlyPrice: "₹19,999",
+    monthlyPeriod: "/ month",
+    yearlyPeriod: "/ year · Save 17%",
+    featured: true,
+    description: "Ideal for warehouses, schools, hotels, and multi-operator security teams.",
+    features: [
+      "Up to 16 camera channels + Access Control",
+      "Multi-user sharing with role permissions",
+      "Live ANPR number plate log & watchlists",
+      "Priority WSS relay & remote playback",
+    ],
+  },
+  {
+    id: "enterprise",
+    name: "Enterprise & Air-Gap",
+    badge: "32–256 CH",
+    channels: "32–256 CH",
+    monthlyPrice: "₹3,499",
+    yearlyPrice: "₹34,999",
+    monthlyPeriod: "/ month",
+    yearlyPeriod: "/ year · Lifetime Opt.",
+    featured: false,
+    description: "Scalable commercial & government security with offline VGL1. cryptographic keys.",
+    features: [
+      "32 to 256 camera channels per NVR node",
+      "Air-Gap Offline VGL1. & Lifetime keys",
+      "VDP SIP Intercom & Biometric Attendance",
+      "Custom branding, OpenAPI & SLA support",
+    ],
+  },
+];
+
 const DEFAULT_TABLES = () => ({
   organizations: [],
   sites: [],
@@ -73,11 +148,18 @@ const DEFAULT_TABLES = () => ({
     auto_extend_from_current_expiry: true,
   },
   company_profile: {
-    name: "Vigil Security Systems",
-    supportEmail: "security@vigil-portal.local",
+    name: "Aief Business Solutions Private Limited",
+    brandName: "ABSNet Vigil",
+    supportEmail: "support@absnet.in",
     supportPhone: "",
-    website: "",
-    tagline: "Unified Physical Security & Control Plane",
+    whatsappNumber: "",
+    website: "https://vigil.absnet.in",
+    tagline: "Enterprise AI Surveillance, Cloud NVR Relay & Unified Physical Security",
+    aboutText:
+      "Centralized multi-site VMS, Face Recognition, ANPR, Access Control, VDP Intercom, and Biometric Attendance — built for Zero-VPN remote monitoring and air-gapped deployments.",
+    address: "Enterprise Security & AI Surveillance Solutions · India",
+    supportHours: "Mon–Sat · 9:30 AM – 6:30 PM IST",
+    pricingPlans: DEFAULT_PRICING_PLANS.map((p) => ({ ...p, features: [...p.features] })),
   },
 });
 
@@ -95,6 +177,9 @@ export function createPortalStore({ dataDir, vault, mysql = null, preloadedTable
       } else if (!Array.isArray(state[key]) && sourceObj[key] && typeof sourceObj[key] === "object") {
         state[key] = { ...state[key], ...sourceObj[key] };
       }
+    }
+    if (!Array.isArray(state.company_profile.pricingPlans) || !state.company_profile.pricingPlans.length) {
+      state.company_profile.pricingPlans = DEFAULT_PRICING_PLANS.map((p) => ({ ...p, features: [...p.features] }));
     }
   }
 

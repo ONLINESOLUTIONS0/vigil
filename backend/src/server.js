@@ -5,7 +5,7 @@ import https from "node:https";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createMysqlAdapter } from "./db/mysql-adapter.js";
-import { createPortalStore } from "./db/store.js";
+import { createPortalStore, DEFAULT_PRICING_PLANS } from "./db/store.js";
 import { verifyIsapiWebhookSignature } from "./gateways/isapi-onvif-adapter.js";
 import { createIsup5Gateway } from "./gateways/isup5-gateway.js";
 import { createVdpSipGateway } from "./gateways/vdp-sip-gateway.js";
@@ -14,7 +14,7 @@ import { createAttendanceService } from "./modules/control/attendance-service.js
 import { createDeviceFleetService } from "./modules/devices/device-fleet-service.js";
 import { createIamService } from "./modules/iam/iam-service.js";
 import { createBillingService } from "./modules/licensing/billing-service.js";
-import { createLicensingService } from "./modules/licensing/licensing-service.js";
+import { createLicensingService, isLicenseEffectiveActive } from "./modules/licensing/licensing-service.js";
 import { createMailerService } from "./modules/notifications/mailer-service.js";
 import { createNotificationMonitorService } from "./modules/notifications/monitor-service.js";
 import { createArtemisOpenApiGateway } from "./modules/openapi/artemis-gateway.js";
@@ -22,7 +22,7 @@ import { createP2pService } from "./modules/p2p/p2p-service.js";
 import { appendAuditEntry, verifyAuditChain } from "./security/audit-chain.js";
 import { createCryptoVault } from "./security/crypto-vault.js";
 import { buildSecurityHeaders, createRateLimiter, getClientIp, isSameOriginRequest } from "./security/http-security.js";
-import { exportRsaJwk } from "./security/jwt-authority.js";
+import { exportRsaJwk, signEd25519Data } from "./security/jwt-authority.js";
 import { loadPortalSecrets } from "./security/secrets-manager.js";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -130,7 +130,7 @@ function serveUiFile(req, res, fileName, headerOpts = {}) {
   res.writeHead(200, {
     ...buildSecurityHeaders(req, headerOpts),
     "Content-Type": mime,
-    "Cache-Control": ext === ".html" ? "no-store" : "public, max-age=300",
+    "Cache-Control": ext === ".html" ? "no-store" : "no-cache, must-revalidate",
   });
   fs.createReadStream(fullPath).pipe(res);
 }
@@ -184,8 +184,9 @@ export async function createVigilPortalApp({
     store,
     secrets,
     onEdgeAlarm: (dev, payload) => {
+      const maxEvId = store.state.acs_attendance_events.reduce((m, x) => Math.max(m, Number(x.id) || 0), 0);
       const ev = {
-        id: store.state.acs_attendance_events.length + 1,
+        id: maxEvId + 1,
         org_id: dev.org_id,
         device_id: dev.id,
         door_id: payload.door_id || null,
@@ -215,6 +216,179 @@ export async function createVigilPortalApp({
 
   const authRateLimit = createRateLimiter({ windowMs: 60_000, max: 30 });
   const billingRateLimit = createRateLimiter({ windowMs: 60_000, max: 60 });
+  const OTA_DIR = path.join(dataDir, "ota-bundles");
+  const OTA_META_FILE = path.join(OTA_DIR, "nvr_version.json");
+  let ghOtaCache = { at: 0, meta: null, assets: {} };
+
+  function normalizeOtaChannel(raw) {
+    return String(raw || "").trim().toLowerCase() === "windows" ? "windows" : "linux";
+  }
+
+  function otaFilenameForChannel(channel) {
+    return normalizeOtaChannel(channel) === "windows" ? "nvr-bundle-windows.tar.gz" : "nvr-bundle.tar.gz";
+  }
+
+  function readLocalOtaMeta() {
+    try {
+      if (!fs.existsSync(OTA_META_FILE)) return null;
+      return JSON.parse(fs.readFileSync(OTA_META_FILE, "utf8"));
+    } catch {
+      return null;
+    }
+  }
+
+  function saveLocalOtaMeta(meta) {
+    fs.mkdirSync(OTA_DIR, { recursive: true });
+    const tmp = `${OTA_META_FILE}.tmp.${process.pid}`;
+    fs.writeFileSync(tmp, JSON.stringify(meta, null, 2) + "\n", "utf8");
+    fs.renameSync(tmp, OTA_META_FILE);
+  }
+
+  function getLocalOtaEntry(channel) {
+    const ch = normalizeOtaChannel(channel);
+    const meta = readLocalOtaMeta();
+    const bundlePath = path.join(OTA_DIR, otaFilenameForChannel(ch));
+    if (!meta || !meta.commit || !fs.existsSync(bundlePath)) return null;
+    const sha256 = ch === "windows" ? (meta.windows_sha256 || "") : (meta.sha256 || "");
+    if (!sha256) return null;
+    const stat = fs.statSync(bundlePath);
+    return {
+      source: "vigil-portal",
+      channel: ch,
+      commit: String(meta.commit),
+      branch: String(meta.branch || "main"),
+      message: String(meta.message || "ABSNet NVR OTA Release"),
+      updated_at: String(meta.updated_at || stat.mtime.toISOString()),
+      sha256,
+      signature: ch === "windows" ? (meta.windows_signature || meta.signature || "") : (meta.signature || ""),
+      size_bytes: stat.size,
+      filePath: bundlePath,
+    };
+  }
+
+  async function fetchGithubOtaProxyEntry(channel) {
+    const ch = normalizeOtaChannel(channel);
+    const token = String(process.env.VIGIL_GITHUB_OTA_TOKEN || process.env.GITHUB_OTA_TOKEN || "").trim();
+    if (!token) return null;
+    const repo = String(process.env.VIGIL_GITHUB_OTA_REPO || "ONLINESOLUTIONS0/nvr").trim();
+    const tag = String(process.env.VIGIL_GITHUB_OTA_TAG || "ota-latest").trim();
+    const now = Date.now();
+    if (ghOtaCache.meta && now - ghOtaCache.at < 120_000) {
+      const asset = ghOtaCache.assets[ch];
+      const sha256 = ch === "windows" ? (ghOtaCache.meta.windows_sha256 || "") : (ghOtaCache.meta.sha256 || "");
+      if (asset && sha256) {
+        return {
+          source: "vigil-github-proxy",
+          channel: ch,
+          commit: String(ghOtaCache.meta.commit || ""),
+          branch: String(ghOtaCache.meta.branch || "main"),
+          message: String(ghOtaCache.meta.message || "ABSNet NVR Release"),
+          updated_at: String(ghOtaCache.meta.updated_at || ""),
+          sha256,
+          signature: ch === "windows" ? (ghOtaCache.meta.windows_signature || ghOtaCache.meta.signature || "") : (ghOtaCache.meta.signature || ""),
+          size_bytes: Number(asset.size || 0),
+          ghAssetUrl: asset.url,
+          ghToken: token,
+        };
+      }
+    }
+    try {
+      const ghHdrs = {
+        Accept: "application/vnd.github+json",
+        "User-Agent": "vigil-portal-ota-proxy",
+        "X-GitHub-Api-Version": "2022-11-28",
+        Authorization: `Bearer ${token}`,
+      };
+      const relRes = await fetch(`https://api.github.com/repos/${repo}/releases/tags/${encodeURIComponent(tag)}`, {
+        headers: ghHdrs,
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!relRes.ok) return null;
+      const rel = await relRes.json();
+      const assets = Array.isArray(rel.assets) ? rel.assets : [];
+      const metaAsset = assets.find((a) => a.name === "nvr_version.json");
+      const winAsset = assets.find((a) => a.name === "nvr-bundle-windows.tar.gz");
+      const linAsset = assets.find((a) => a.name === "nvr-bundle.tar.gz");
+      if (!metaAsset) return null;
+      const metaRes = await fetch(metaAsset.url, {
+        headers: { ...ghHdrs, Accept: "application/octet-stream" },
+        redirect: "follow",
+        signal: AbortSignal.timeout(12_000),
+      });
+      if (!metaRes.ok) return null;
+      const meta = await metaRes.json();
+      ghOtaCache = { at: now, meta, assets: { windows: winAsset || null, linux: linAsset || null } };
+      const asset = ghOtaCache.assets[ch];
+      const sha256 = ch === "windows" ? (meta.windows_sha256 || "") : (meta.sha256 || "");
+      if (!asset || !sha256 || !meta.commit) return null;
+      return {
+        source: "vigil-github-proxy",
+        channel: ch,
+        commit: String(meta.commit),
+        branch: String(meta.branch || "main"),
+        message: String(meta.message || "ABSNet NVR Release"),
+        updated_at: String(meta.updated_at || ""),
+        sha256,
+        signature: ch === "windows" ? (meta.windows_signature || meta.signature || "") : (meta.signature || ""),
+        size_bytes: Number(asset.size || 0),
+        ghAssetUrl: asset.url,
+        ghToken: token,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  async function resolveActiveOtaForChannel(channel) {
+    const localEntry = getLocalOtaEntry(channel);
+    const ghEntry = await fetchGithubOtaProxyEntry(channel);
+    if (localEntry && ghEntry) {
+      const localTs = Date.parse(localEntry.updated_at || "") || 0;
+      const ghTs = Date.parse(ghEntry.updated_at || "") || 0;
+      return ghTs > localTs ? ghEntry : localEntry;
+    }
+    return localEntry || ghEntry || null;
+  }
+
+  function buildOtaSummarySnapshot() {
+    const mapEntry = (e) => e ? ({
+      bundle_ready: true,
+      channel: e.channel,
+      commit: e.commit,
+      branch: e.branch,
+      message: e.message,
+      updated_at: e.updated_at,
+      sha256: e.sha256,
+      size_bytes: e.size_bytes,
+      source: e.source,
+    }) : { bundle_ready: false };
+    return {
+      windows: mapEntry(getLocalOtaEntry("windows")),
+      linux: mapEntry(getLocalOtaEntry("linux")),
+      githubProxyConfigured: Boolean(String(process.env.VIGIL_GITHUB_OTA_TOKEN || process.env.GITHUB_OTA_TOKEN || "").trim()),
+      ciDeployKeyConfigured: Boolean(String(process.env.VIGIL_OTA_DEPLOY_KEY || "").trim()),
+    };
+  }
+
+  function buildPublicCompanyProfile() {
+    const cp = store.state.company_profile || {};
+    const plans = Array.isArray(cp.pricingPlans) && cp.pricingPlans.length ? cp.pricingPlans : DEFAULT_PRICING_PLANS;
+    return {
+      company_name: cp.name || "Aief Business Solutions Private Limited",
+      brand_name: cp.brandName || "ABSNet Vigil",
+      tagline: cp.tagline || "Enterprise AI Surveillance, Cloud NVR Relay & Unified Physical Security",
+      about_text:
+        cp.aboutText ||
+        "Centralized multi-site VMS, Face Recognition, ANPR, Access Control, VDP Intercom, and Biometric Attendance — built for Zero-VPN remote monitoring and air-gapped deployments.",
+      support_phone: cp.supportPhone || "",
+      whatsapp_number: cp.whatsappNumber || "",
+      support_email: cp.supportEmail || "",
+      website: cp.website || "https://vigil.absnet.in",
+      address: cp.address || "Enterprise Security & AI Surveillance Solutions · India",
+      support_hours: cp.supportHours || "Mon–Sat · 9:30 AM – 6:30 PM IST",
+      pricing_plans: plans,
+    };
+  }
 
   function buildAuthCookies(req, { accessToken, refreshToken }) {
     const isHttps = Boolean(req.socket?.encrypted || req.headers?.["x-forwarded-proto"] === "https");
@@ -264,14 +438,15 @@ export async function createVigilPortalApp({
     viewer: "Viewer",
   };
 
-  async function forwardOverNvrRelay(req, res, devUid, subPath, bodyBuf, userObj, aclObj = null) {
+  async function forwardOverNvrRelay(req, res, devUid, subPath, bodyBuf, userObj, aclObj = null, { relayPrefix = "" } = {}) {
     const dev = store.state.devices.find((d) => d.device_uid === String(devUid || "").toUpperCase());
     if (!dev || dev.telemetry_json?.claim_status === "unclaimed") {
       return sendJson(req, res, 404, { error: "Device not found or unclaimed." });
     }
     const lic = store.state.licenses.find((l) => l.device_id === dev.id && l.license_mode === "online_jwt");
-    if (lic && lic.status !== "active") {
-      return sendJson(req, res, 403, { error: `Device license is ${lic.status}.`, licenseBlocked: true, licenseStatus: lic.status });
+    if (lic && !isLicenseEffectiveActive(lic)) {
+      const st = String(lic.status || "").toLowerCase() === "active" ? "expired" : lic.status;
+      return sendJson(req, res, 403, { error: `Device license is ${st}.`, licenseBlocked: true, licenseStatus: st });
     }
     const fwdHeaders = {};
     for (const [k, v] of Object.entries(req.headers)) {
@@ -295,11 +470,19 @@ export async function createVigilPortalApp({
         bodyBuf,
         vigilUser,
       });
-      const outHdrs = { ...buildSecurityHeaders(req), "Cache-Control": "no-store" };
+      const isImmutableSeg = /\.(mp4|m4s|ts)(\?|$)/i.test(subPath);
+      const outHdrs = {
+        ...buildSecurityHeaders(req),
+        "Cache-Control": isImmutableSeg ? "private, max-age=30" : "no-store",
+      };
       for (const [hk, hv] of Object.entries(reply.headers || {})) {
         const lhk = hk.toLowerCase();
-        if (["content-type", "content-disposition", "accept-ranges", "content-range", "location"].includes(lhk) && hv !== undefined) {
-          outHdrs[hk] = String(hv);
+        if (["content-type", "content-length", "content-disposition", "accept-ranges", "content-range", "etag", "location"].includes(lhk) && hv !== undefined) {
+          if (lhk === "location" && relayPrefix && String(hv).startsWith("/") && !String(hv).startsWith(relayPrefix)) {
+            outHdrs[hk] = `${relayPrefix}${String(hv)}`;
+          } else {
+            outHdrs[hk] = String(hv);
+          }
         }
       }
       res.writeHead(reply.status || 200, outHdrs);
@@ -345,18 +528,9 @@ export async function createVigilPortalApp({
         return;
       }
       if (req.method === "GET" && pathname === "/api/public/company-profile") {
-        const cp = store.state.company_profile || {};
         return sendJson(req, res, 200, {
           ok: true,
-          profile: {
-            company_name: cp.name || "Vigil Security Systems",
-            tagline: cp.tagline || "Unified Physical Security & Control Plane",
-            about_text: cp.tagline || "Vigil Portal — Enterprise VMS, Access Control & Remote Surveillance",
-            support_phone: cp.supportPhone || "",
-            support_email: cp.supportEmail || "",
-            website: cp.website || "https://vigil.absnet.in",
-            support_hours: "Mon-Sat · 9:30 AM - 6:30 PM",
-          },
+          profile: buildPublicCompanyProfile(),
         });
       }
 
@@ -390,41 +564,99 @@ export async function createVigilPortalApp({
         return sendJson(req, res, r.status, r.data || { error: r.error });
       }
 
-      // Scoped 15-minute HLS/media stream relay endpoint (supports relative media_kit / HLS segment URLs)
+      // Enforce strict zero-cloud-media-bandwidth unless explicitly overridden on server
+      const isMediaRelayAllowed = () => process.env.VIGIL_ALLOW_MEDIA_RELAY === "1";
+      const isMediaStreamingSubpath = (subPath = "") => {
+        let decoded;
+        try {
+          decoded = decodeURIComponent(String(subPath || "/"));
+        } catch {
+          return true;
+        }
+        const norm = path.posix.normalize(decoded.split("?")[0]).toLowerCase();
+        return (
+          norm.startsWith("/mtx/") ||
+          norm === "/mtx" ||
+          norm.startsWith("/hls/") ||
+          norm.startsWith("/api/streams/") ||
+          norm.startsWith("/api/recordings/stream") ||
+          norm.startsWith("/api/recordings/download") ||
+          norm.startsWith("/api/snapshots") ||
+          (norm.startsWith("/api/cameras/") && norm.endsWith("/thumb")) ||
+          /\.(m3u8|m4s|ts|mp4|mkv|avi|flv)$/.test(norm)
+        );
+      };
+
+      // Scoped 15-minute HLS/media stream relay endpoint (blocked by default — direct P2P/LAN only)
       if (pathname.startsWith("/api/nvr/r/")) {
+        if (!isMediaRelayAllowed()) {
+          return sendJson(req, res, 403, {
+            error: "Cloud media relay is disabled (zero Vigil bandwidth policy). Stream directly mobile-to-NVR via LAN or UDP P2P.",
+            code: "CLOUD_MEDIA_RELAY_DISABLED",
+          });
+        }
         const rest = pathname.slice("/api/nvr/r/".length);
         const slashIdx = rest.indexOf("/");
         const relaySid = slashIdx === -1 ? rest : rest.slice(0, slashIdx);
         const rawSub = slashIdx === -1 ? "/" : rest.slice(slashIdx);
         const sess = p2p.resolveRelaySession(relaySid);
         if (!sess) return sendJson(req, res, 401, { error: "Relay stream session expired or invalid." });
+        if (!["GET", "HEAD"].includes(req.method)) {
+          return sendJson(req, res, 405, { error: "Only GET/HEAD allowed on scoped media relay." });
+        }
         const dev = store.state.devices.find((d) => d.id === sess.devId);
         if (!dev || !deviceFleet.userHasDevicePermission(sess.user, dev, "can_live")) {
           return sendJson(req, res, 403, { error: "Stream access denied." });
         }
+        let decodedSub;
+        try {
+          decodedSub = decodeURIComponent(rawSub);
+        } catch {
+          return sendJson(req, res, 400, { error: "Malformed relay path." });
+        }
+        if (decodedSub.includes("..") || decodedSub.includes("\\") || decodedSub.includes("\0")) {
+          return sendJson(req, res, 403, { error: "Path traversal rejected." });
+        }
+        const normSub = path.posix.normalize(decodedSub);
         const safeMediaPath =
-          rawSub.startsWith("/mtx/hls/") ||
-          rawSub.startsWith("/api/streams/") ||
-          rawSub === "/api/cameras" ||
-          rawSub.startsWith("/api/cameras/") && rawSub.endsWith("/thumb") ||
-          rawSub.startsWith("/api/recordings/stream") ||
-          rawSub.startsWith("/api/recordings/download") ||
-          rawSub.startsWith("/api/snapshots");
+          normSub.startsWith("/mtx/hls/") ||
+          normSub.startsWith("/api/streams/") ||
+          normSub === "/api/cameras" ||
+          (normSub.startsWith("/api/cameras/") && normSub.endsWith("/thumb")) ||
+          normSub.startsWith("/api/recordings/stream") ||
+          normSub.startsWith("/api/recordings/download") ||
+          normSub.startsWith("/api/snapshots");
         if (!safeMediaPath) {
           return sendJson(req, res, 403, { error: "Stream relay path not permitted." });
         }
-        const rawBuf = ["POST", "PUT", "PATCH"].includes(req.method) ? await readRawBody(req) : Buffer.alloc(0);
-        return forwardOverNvrRelay(req, res, sess.deviceUid, `${rawSub}${reqUrl.search}`, rawBuf, sess.user, sess.acl);
+        return forwardOverNvrRelay(req, res, sess.deviceUid, `${normSub}${reqUrl.search}`, Buffer.alloc(0), sess.user, sess.acl, {
+          relayPrefix: `/api/nvr/r/${encodeURIComponent(relaySid)}`,
+        });
       }
 
       // Authenticated full NVR reverse relay over WSS uplink (/api/nvr/relay/:deviceUid/*)
       if (pathname.startsWith("/api/nvr/relay/")) {
         const auth = authenticateRequest(req);
         if (!auth) return sendJson(req, res, 401, { error: "Authentication required." });
+        if (["POST", "PUT", "PATCH", "DELETE"].includes(req.method) && !auth.viaBearer && !isSameOriginRequest(req)) {
+          return sendJson(req, res, 403, { error: "Cross-origin state-changing request rejected by CSRF guard." });
+        }
+        if (auth.user.must_change_password) {
+          return sendJson(req, res, 403, { error: "Initial administrator password must be rotated first.", mustChangePassword: true });
+        }
         const rest = pathname.slice("/api/nvr/relay/".length);
         const slashIdx = rest.indexOf("/");
         const targetUid = decodeURIComponent(slashIdx === -1 ? rest : rest.slice(0, slashIdx)).toUpperCase();
         const rawSub = slashIdx === -1 ? "/api/health" : rest.slice(slashIdx);
+        if (rawSub.includes("..") || rawSub.includes("\\") || rawSub.includes("\0")) {
+          return sendJson(req, res, 403, { error: "Path traversal rejected." });
+        }
+        if (!isMediaRelayAllowed() && isMediaStreamingSubpath(rawSub)) {
+          return sendJson(req, res, 403, {
+            error: "Cloud media relay is disabled on NVR proxy (zero Vigil bandwidth policy).",
+            code: "CLOUD_MEDIA_RELAY_DISABLED",
+          });
+        }
         const dev = store.state.devices.find((d) => d.device_uid === targetUid);
         if (!dev || dev.telemetry_json?.claim_status === "unclaimed") {
           return sendJson(req, res, 404, { error: "Device not found or unclaimed." });
@@ -440,29 +672,34 @@ export async function createVigilPortalApp({
           ? { allowed_channels: shareRec.allowed_channels || ["*"], can_playback: Boolean(shareRec.can_playback), can_ptz: Boolean(shareRec.can_ptz), can_export: Boolean(shareRec.can_export) }
           : null;
         const rawBuf = ["POST", "PUT", "PATCH"].includes(req.method) ? await readRawBody(req) : Buffer.alloc(0);
-        return forwardOverNvrRelay(req, res, targetUid, `${rawSub}${reqUrl.search}`, rawBuf, auth.user, acl);
+        return forwardOverNvrRelay(req, res, targetUid, `${rawSub}${reqUrl.search}`, rawBuf, auth.user, acl, {
+          relayPrefix: `/api/nvr/relay/${encodeURIComponent(targetUid)}`,
+        });
       }
 
-      function streamOtaBundleFile(req, res, rawName) {
+      function streamOtaBundleFile(req, res, rawName, fallbackSize = null) {
         const cleanName = String(rawName || "").trim();
         const safeName = path.basename(cleanName);
         if (!safeName || safeName !== cleanName || !/^[a-zA-Z0-9._-]+$/.test(safeName)) {
           return sendJson(req, res, 400, { error: "Invalid OTA bundle filename." });
         }
-        const otaBundlesDir = path.resolve(dataDir, "ota-bundles");
+        const otaBundlesDir = path.resolve(OTA_DIR);
         const fullPath = path.resolve(otaBundlesDir, safeName);
         if (!fullPath.startsWith(otaBundlesDir + path.sep) || !fs.existsSync(fullPath) || !fs.statSync(fullPath).isFile()) {
           return sendJson(req, res, 404, { error: "OTA bundle not found." });
         }
+        const stat = fs.statSync(fullPath);
         res.writeHead(200, {
           ...buildSecurityHeaders(req),
           "Content-Type": "application/gzip",
+          "Content-Length": fallbackSize || stat.size,
           "Content-Disposition": `attachment; filename="${safeName}"`,
+          "Cache-Control": "no-store",
         });
         fs.createReadStream(fullPath).pipe(res);
       }
 
-      // Binary CI or Console OTA bundle upload & authenticated download (handled before JSON body parsing)
+      // Unified Binary CI or Console OTA bundle upload & authenticated/per-NVR download (handled before JSON body parsing)
       if (req.method === "POST" && pathname === "/api/v1/ota/upload") {
         const expectedKey = String(process.env.VIGIL_OTA_DEPLOY_KEY || "").trim();
         const suppliedKey = String(req.headers["x-vigil-ota-key"] || "").trim();
@@ -479,17 +716,17 @@ export async function createVigilPortalApp({
             return sendJson(req, res, 403, { error: "Only platform super_admin or deploy key can upload OTA bundles." });
           }
         }
-        const rawBuf = await readRawBody(req, 100 * 1024 * 1024);
+        const rawBuf = await readRawBody(req, 120 * 1024 * 1024);
         if (!rawBuf.length) {
           return sendJson(req, res, 400, { error: "Empty OTA bundle payload." });
         }
         const rawChannel = String(reqUrl.searchParams.get("channel") || "linux").toLowerCase();
         const cleanChannel = rawChannel.replace(/[^a-z0-9._-]/g, "") || "linux";
-        const commit = String(reqUrl.searchParams.get("commit") || "").trim();
+        const commit = String(reqUrl.searchParams.get("commit") || "").trim().slice(0, 40);
         const version = String(reqUrl.searchParams.get("version") || "").trim();
-        const branch = String(reqUrl.searchParams.get("branch") || "main").trim() || "main";
-        const message = String(reqUrl.searchParams.get("message") || "").trim();
-        const ciSignature = String(reqUrl.searchParams.get("signature") || "").trim();
+        const branch = String(reqUrl.searchParams.get("branch") || "main").trim().slice(0, 64) || "main";
+        const message = String(reqUrl.searchParams.get("message") || "ABSNet NVR OTA Release").trim().slice(0, 200);
+        const ciSignature = String(reqUrl.searchParams.get("signature") || "").trim().slice(0, 512);
         const component = String(reqUrl.searchParams.get("component") || "").trim();
         const targetDeviceUids = String(reqUrl.searchParams.get("target_device_uids") || "")
           .split(",")
@@ -497,17 +734,40 @@ export async function createVigilPortalApp({
           .filter(Boolean);
         const cleanTag = String(version || commit || Date.now()).toLowerCase().replace(/[^a-z0-9._-]/g, "").slice(0, 32) || String(Date.now());
         const safeFilename = `nvr-${cleanChannel}-${cleanTag}-${crypto.randomBytes(4).toString("hex")}.tar.gz`;
-        const otaBundlesDir = path.resolve(dataDir, "ota-bundles");
+        const otaBundlesDir = path.resolve(OTA_DIR);
         fs.mkdirSync(otaBundlesDir, { recursive: true });
-        fs.writeFileSync(path.resolve(otaBundlesDir, safeFilename), rawBuf);
+        const destVersioned = path.resolve(otaBundlesDir, safeFilename);
+        const tmpVersioned = `${destVersioned}.tmp.${process.pid}`;
+        fs.writeFileSync(tmpVersioned, rawBuf);
+        fs.renameSync(tmpVersioned, destVersioned);
         const sha256 = crypto.createHash("sha256").update(rawBuf).digest("hex");
-        const bundleSignature = crypto.sign(null, rawBuf, secrets.ota.privateKeyPem).toString("base64");
+        const bundleSignature = signEd25519Data(rawBuf, secrets.ota.privateKeyPem);
+        let nextMeta = null;
+        if (!targetDeviceUids.length && (cleanChannel === "linux" || cleanChannel === "windows") && (!component || component === "nvr" || component.startsWith("nvr-"))) {
+          const fleetPath = path.join(otaBundlesDir, otaFilenameForChannel(cleanChannel));
+          const tmpFleet = `${fleetPath}.tmp.${process.pid}`;
+          fs.writeFileSync(tmpFleet, rawBuf);
+          fs.renameSync(tmpFleet, fleetPath);
+          const effSig = ciSignature || bundleSignature;
+          const prevMeta = readLocalOtaMeta() || {};
+          nextMeta = {
+            ...prevMeta,
+            commit: commit || version || `ota-${Date.now().toString(36)}`,
+            branch,
+            message,
+            updated_at: new Date().toISOString(),
+            ...(cleanChannel === "windows"
+              ? { windows_sha256: sha256, ...(effSig ? { windows_signature: effSig } : {}) }
+              : { sha256, ...(effSig ? { signature: effSig } : {}) }),
+          };
+          saveLocalOtaMeta(nextMeta);
+        }
         const downloadUrl = `/api/v1/ota/download/${encodeURIComponent(safeFilename)}`;
         const r = licensing.recordUploadedOtaBundle({
           channel: cleanChannel,
           component,
           version,
-          commit,
+          commit: commit || nextMeta?.commit || "",
           branch,
           message,
           ciSignature,
@@ -520,7 +780,15 @@ export async function createVigilPortalApp({
           actorEmail: otaAuth?.user?.email || "github-ota-ci",
           ip,
         });
-        return sendJson(req, res, r.status, { ...(r.data || { error: r.error }), sizeBytes: rawBuf.length, channel: cleanChannel });
+        return sendJson(req, res, r.status === 201 ? 200 : r.status, {
+          ...(r.data || { error: r.error }),
+          channel: cleanChannel,
+          commit: commit || r.data?.release?.commit || "",
+          sha256,
+          sizeBytes: rawBuf.length,
+          size_bytes: rawBuf.length,
+          ...(nextMeta ? { meta: nextMeta } : {}),
+        });
       }
       if (req.method === "GET" && pathname.startsWith("/api/v1/ota/download/")) {
         const expectedKey = String(process.env.VIGIL_OTA_DEPLOY_KEY || "").trim();
@@ -540,46 +808,109 @@ export async function createVigilPortalApp({
         const deviceUid = String(reqUrl.searchParams.get("device_uid") || req.headers["x-device-uid"] || "").trim().toUpperCase();
         const releaseId = String(reqUrl.searchParams.get("release_id") || "").trim();
         const rel = licensing.resolveOtaReleaseForNvr({ deviceUid, channel, releaseId });
-        if (!rel) {
-          return sendJson(req, res, 200, { ok: true, bundle_ready: false, message: "No OTA bundle published on Vigil Portal yet." });
+        const ghOrLocal = (!releaseId && !deviceUid) ? await resolveActiveOtaForChannel(channel) : null;
+        if (rel && !(ghOrLocal?.source === "vigil-github-proxy" && (Date.parse(ghOrLocal.updated_at || "") || 0) > (Date.parse(rel.created_at || "") || 0))) {
+          const isTargeted = Boolean(releaseId || deviceUid || (rel.target_device_uids && rel.target_device_uids.length));
+          const nvrDlUrl = rel.download_url?.startsWith("/api/v1/ota/download/")
+            ? (isTargeted
+              ? `/api/nvr/software/bundle?release_id=${encodeURIComponent(rel.id)}&channel=${encodeURIComponent(channel)}${deviceUid ? `&device_uid=${encodeURIComponent(deviceUid)}` : ""}`
+              : `/api/nvr/software/bundle?channel=${encodeURIComponent(normalizeOtaChannel(rel.channel || channel))}`)
+            : rel.download_url;
+          return sendJson(req, res, 200, {
+            ok: true,
+            bundle_ready: true,
+            source: "vigil-portal",
+            release_id: rel.id,
+            channel: rel.channel || channel,
+            component: rel.component,
+            version: rel.version,
+            commit: rel.commit || rel.version,
+            branch: rel.branch || "main",
+            message: rel.notes || `Vigil NVR release ${rel.version}`,
+            sha256: rel.sha256,
+            signature: rel.bundle_signature || rel.signature || "",
+            download_url: nvrDlUrl,
+            updated_at: rel.created_at,
+          });
         }
-        const nvrDlUrl = rel.download_url?.startsWith("/api/v1/ota/download/")
-          ? `/api/nvr/software/bundle?release_id=${encodeURIComponent(rel.id)}&channel=${encodeURIComponent(channel)}${deviceUid ? `&device_uid=${encodeURIComponent(deviceUid)}` : ""}`
-          : rel.download_url;
+        if (ghOrLocal) {
+          return sendJson(req, res, 200, {
+            ok: true,
+            bundle_ready: true,
+            source: ghOrLocal.source,
+            channel: ghOrLocal.channel,
+            commit: ghOrLocal.commit,
+            branch: ghOrLocal.branch,
+            message: ghOrLocal.message,
+            updated_at: ghOrLocal.updated_at,
+            sha256: ghOrLocal.sha256,
+            signature: ghOrLocal.signature || "",
+            size_bytes: ghOrLocal.size_bytes || 0,
+            download_url: `/api/nvr/software/bundle?channel=${encodeURIComponent(ghOrLocal.channel)}`,
+          });
+        }
         return sendJson(req, res, 200, {
           ok: true,
-          bundle_ready: true,
-          source: "vigil-portal",
-          release_id: rel.id,
-          channel: rel.channel || channel,
-          component: rel.component,
-          version: rel.version,
-          commit: rel.commit || rel.version,
-          branch: rel.branch || "main",
-          message: rel.notes || `Vigil NVR release ${rel.version}`,
-          sha256: rel.sha256,
-          signature: rel.bundle_signature || rel.signature,
-          download_url: nvrDlUrl,
-          updated_at: rel.created_at,
+          bundle_ready: false,
+          channel: normalizeOtaChannel(channel),
+          commit: "",
+          message: "No OTA bundle published on Vigil Portal yet.",
         });
       }
       if (req.method === "GET" && pathname === "/api/nvr/software/bundle") {
         const clientHdr = String(req.headers["x-absnet-client"] || "").trim();
         const devUid = String(reqUrl.searchParams.get("device_uid") || req.headers["x-device-uid"] || "").trim().toUpperCase();
-        const knownDev = devUid ? store.state.devices.some((d) => d.device_uid === devUid) : false;
-        const dlAuth = (!clientHdr && !knownDev) ? authenticateRequest(req) : null;
-        if (!clientHdr && !knownDev && !dlAuth) {
-          return sendJson(req, res, 401, { error: "NVR client header, device UID, or portal authentication required." });
-        }
         const releaseId = String(reqUrl.searchParams.get("release_id") || "").trim();
         const channel = String(reqUrl.searchParams.get("channel") || req.headers["x-absnet-channel"] || "linux").toLowerCase();
         const rel = licensing.resolveOtaReleaseForNvr({ deviceUid: devUid, channel, releaseId });
-        if (!rel) return sendJson(req, res, 404, { error: "OTA release not found." });
-        const targetFile = rel.file_name || (String(rel.download_url || "").startsWith("/api/v1/ota/download/") ? decodeURIComponent(String(rel.download_url).slice("/api/v1/ota/download/".length)) : "");
-        if (!targetFile) {
-          return sendJson(req, res, 404, { error: "OTA release uses external download URL; no local portal bundle file." });
+        if (rel) {
+          const isTargeted = Boolean(rel.target_device_uids?.length);
+          if (isTargeted) {
+            const knownDev = devUid ? store.state.devices.some((d) => d.device_uid === devUid) : false;
+            const dlAuth = (!clientHdr && !knownDev) ? authenticateRequest(req) : null;
+            if (!clientHdr && !knownDev && !dlAuth) {
+              return sendJson(req, res, 401, { error: "NVR client header, device UID, or portal authentication required." });
+            }
+          }
+          const targetFile = rel.file_name || (String(rel.download_url || "").startsWith("/api/v1/ota/download/") ? decodeURIComponent(String(rel.download_url).slice("/api/v1/ota/download/".length)) : "");
+          if (targetFile) {
+            return streamOtaBundleFile(req, res, targetFile);
+          }
         }
-        return streamOtaBundleFile(req, res, targetFile);
+        const active = await resolveActiveOtaForChannel(channel);
+        if (!active) {
+          return sendJson(req, res, 404, { error: `No OTA bundle published for channel '${normalizeOtaChannel(channel)}'.` });
+        }
+        const dlName = otaFilenameForChannel(channel);
+        if (active.filePath && fs.existsSync(active.filePath)) {
+          return streamOtaBundleFile(req, res, path.basename(active.filePath), active.size_bytes);
+        }
+        if (active.ghAssetUrl && active.ghToken) {
+          const upstream = await fetch(active.ghAssetUrl, {
+            headers: {
+              Accept: "application/octet-stream",
+              "User-Agent": "vigil-portal-ota-proxy",
+              "X-GitHub-Api-Version": "2022-11-28",
+              Authorization: `Bearer ${active.ghToken}`,
+            },
+            redirect: "follow",
+            signal: AbortSignal.timeout(120_000),
+          });
+          if (!upstream.ok) {
+            return sendJson(req, res, 502, { error: `Upstream GitHub OTA proxy HTTP ${upstream.status}` });
+          }
+          const buf = Buffer.from(await upstream.arrayBuffer());
+          res.writeHead(200, {
+            ...buildSecurityHeaders(req),
+            "Content-Type": "application/gzip",
+            "Content-Length": buf.length,
+            "Content-Disposition": `attachment; filename="${dlName}"`,
+            "Cache-Control": "no-store",
+          });
+          res.end(buf);
+          return;
+        }
+        return sendJson(req, res, 404, { error: "OTA bundle asset missing." });
       }
 
       // Parse JSON body when applicable
@@ -655,6 +986,8 @@ export async function createVigilPortalApp({
 
       // Legacy hardened NVR/VMS & Hikvision Auto-Bind compatibility routes (/api/nvr/*)
       if (req.method === "POST" && pathname === "/api/nvr/activate") {
+        const rl = authRateLimit(ip);
+        if (!rl.allowed) return sendJson(req, res, 429, { detail: "Too many activation attempts. Try again shortly." });
         const r = deviceFleet.activateNvrCompat(body, ip);
         return sendJson(req, res, r.status, r.status === 200 ? r.data : { detail: r.error });
       }
@@ -687,16 +1020,20 @@ export async function createVigilPortalApp({
         return sendJson(req, res, 200, {
           ok: true,
           channel: "app",
-          latest_version: rel?.version || "1.0.42",
-          build_number: rel ? 99 : 43,
+          latest_version: rel?.version || "1.0.47",
+          build_number: rel ? 99 : 48,
           force_update: false,
           download_url: rel?.download_url || "",
-          release_notes: rel?.notes || "Vigil Portal & WeiLink NVR Integration",
+          release_notes: rel?.notes || "Vigil Portal Direct P2P & ABSNet NVR Integration",
         });
       }
       if (req.method === "POST" && pathname === "/api/nvr/command-result") {
         const cmd = store.state.device_commands.find((c) => c.id === body.command_id);
         if (cmd) {
+          const cmdDev = store.state.devices.find((d) => d.id === cmd.device_id);
+          if (cmdDev?.hardware_id && body.hardware_id && cmdDev.hardware_id !== body.hardware_id) {
+            return sendJson(req, res, 403, { detail: "Hardware ID mismatch." });
+          }
           cmd.status = body.ok ? "succeeded" : "failed";
           cmd.result = String(body.result || "");
           store.markDirty("device_commands");
@@ -718,8 +1055,12 @@ export async function createVigilPortalApp({
       if (req.method === "POST" && pathname === "/api/nvr/alerts/push") {
         const dev = store.state.devices.find((d) => d.device_uid === String(body.device_uid || "").toUpperCase());
         if (!dev) return sendJson(req, res, 404, { detail: "Unknown NVR" });
+        if (dev.hardware_id && dev.hardware_id !== String(body.hardware_id || "").trim()) {
+          return sendJson(req, res, 403, { detail: "Hardware ID verification failed." });
+        }
+        const maxEvId = store.state.acs_attendance_events.reduce((m, x) => Math.max(m, Number(x.id) || 0), 0);
         const ev = {
-          id: store.state.acs_attendance_events.length + 1,
+          id: maxEvId + 1,
           org_id: dev.org_id,
           device_id: dev.id,
           door_id: null,
@@ -882,7 +1223,21 @@ export async function createVigilPortalApp({
         return sendJson(req, res, r.status, r.data || { error: r.error });
       }
       if (req.method === "GET" && pathname === "/api/v1/users") {
-        const list = store.filterByScope(store.state.portal_users, actor, actingOrgHdr).map(iam.sanitizeUser);
+        const orgMap = new Map(store.state.organizations.map((o) => [o.id, o]));
+        const list = store.filterByScope(store.state.portal_users, actor, actingOrgHdr).map((u) => {
+          const safeUser = iam.sanitizeUser(u);
+          const org = orgMap.get(u.org_id);
+          const linkedDevices = deviceFleet.listLinkedDevicesForUser(u, { iam, isUplinkFn: p2p.isNvrUplinkConnected });
+          const linkedNvrs = linkedDevices.filter((d) => d.device_category === "nvr");
+          return {
+            ...safeUser,
+            org_name: org?.name || "",
+            org_type: org?.org_type || "",
+            linked_devices: linkedDevices,
+            linked_nvrs: linkedNvrs,
+            nvr_count: linkedNvrs.length,
+          };
+        });
         return sendJson(req, res, 200, { users: list });
       }
       if (req.method === "POST" && pathname === "/api/v1/users") {
@@ -899,7 +1254,17 @@ export async function createVigilPortalApp({
         const list = store.filterByScope(store.state.devices, actor, actingOrgHdr).map((d) =>
           deviceFleet.sanitizeDevice(d, { isUplinkFn: p2p.isNvrUplinkConnected })
         );
-        return sendJson(req, res, 200, { devices: list });
+        const nvrs = list.filter((d) => d.device_category === "nvr");
+        return sendJson(req, res, 200, {
+          devices: list,
+          summary: {
+            total: list.length,
+            nvrs: nvrs.length,
+            nvrs_online: nvrs.filter((d) => d.online).length,
+            other_devices: list.length - nvrs.length,
+            unclaimed: list.filter((d) => d.claim_status === "unclaimed").length,
+          },
+        });
       }
       if (req.method === "POST" && pathname === "/api/v1/devices") {
         const r = deviceFleet.registerDeviceManual(actor, { ...body, orgId: body.orgId || actingOrgHdr }, ip);
@@ -931,7 +1296,7 @@ export async function createVigilPortalApp({
         return sendJson(req, res, r.status, r.data || { error: r.error });
       }
       if (req.method === "POST" && pathname === "/api/v1/devices/claim") {
-        const r = deviceFleet.claimOrPairDeviceForUser(actor, body, ip, { iam, isUplinkFn: p2p.isNvrUplinkConnected });
+        const r = deviceFleet.claimOrPairDeviceForUser(actor, { ...body, orgId: body.orgId || actingOrgHdr }, ip, { iam, isUplinkFn: p2p.isNvrUplinkConnected });
         return sendJson(req, res, r.status, r.data || { error: r.error });
       }
       if (req.method === "POST" && pathname === "/api/v1/devices/unbind") {
@@ -940,6 +1305,35 @@ export async function createVigilPortalApp({
       }
 
       // Mobile App Authenticated Control Plane Routes (/api/nvr/mobile/*)
+      if (req.method === "GET" && pathname === "/api/nvr/mobile/live-alerts") {
+        const devMap = new Map(
+          deviceFleet.listMobileDevices(actor, iam.getMobileProfile(actor), p2p.isNvrUplinkConnected).map((d) => [d.id, d])
+        );
+        const sinceMs = reqUrl.searchParams.get("since") ? Date.parse(reqUrl.searchParams.get("since")) : 0;
+        const alerts = [];
+        for (const ev of store.state.acs_attendance_events) {
+          if (ev.verify_mode !== "nvr_push") continue;
+          const dev = devMap.get(ev.device_id);
+          if (!dev) continue;
+          const tsMs = Date.parse(ev.occurred_at || 0);
+          if (sinceMs && Number.isFinite(tsMs) && tsMs <= sinceMs) continue;
+          const b = ev.payload_json?.banner || {};
+          alerts.push({
+            id: b.id || String(ev.id),
+            device_uid: dev.device_uid,
+            site_name: dev.site_name,
+            type: b.type || "Alert",
+            camera: b.camera || "",
+            cameraId: b.cameraId || "",
+            severity: b.severity || "warning",
+            personName: b.personName || "",
+            message: b.message || "",
+            timestamp: b.timestamp || ev.occurred_at,
+          });
+          if (alerts.length >= 40) break;
+        }
+        return sendJson(req, res, 200, { ok: true, alerts });
+      }
       if (req.method === "GET" && pathname === "/api/nvr/mobile/devices") {
         const userConfig = iam.getMobileProfile(actor);
         const devices = deviceFleet.listMobileDevices(actor, userConfig, p2p.isNvrUplinkConnected);
@@ -980,6 +1374,20 @@ export async function createVigilPortalApp({
         const r = p2p.bootstrapMobileP2p(actor, { deviceUid: body.device_uid, verificationCode: body.verification_code || "" }, ip, { publicBaseUrl });
         return sendJson(req, res, r.status, r.data || { error: r.error, detail: r.error });
       }
+      if (req.method === "POST" && pathname === "/api/nvr/mobile/p2p-punch") {
+        const r = await p2p.punchMobileP2p(
+          actor,
+          {
+            deviceUid: body.device_uid,
+            verificationCode: body.verification_code || "",
+            peerCandidates: body.peer_candidates || body.candidates || [],
+            natType: body.nat_type || "unknown",
+            natDelta: body.nat_delta || 0,
+          },
+          ip
+        );
+        return sendJson(req, res, r.status, r.data || { error: r.error, detail: r.error });
+      }
       if (req.method === "GET" && pathname === "/api/v1/shares") {
         const list = store.filterByScope(store.state.resource_shares, actor, actingOrgHdr);
         return sendJson(req, res, 200, { shares: list });
@@ -996,11 +1404,65 @@ export async function createVigilPortalApp({
 
       // Licensing & OTA
       if (req.method === "GET" && pathname === "/api/v1/licenses") {
-        const list = store.filterByScope(store.state.licenses, actor, actingOrgHdr);
+        const list = store.filterByScope(store.state.licenses, actor, actingOrgHdr).map((l) => {
+          const dev = store.state.devices.find((d) => d.id === l.device_id);
+          const org = store.state.organizations.find((o) => o.id === (dev?.org_id || l.org_id));
+          const isLifetime = l.plan_code === "lifetime" || Boolean(l.expires_at && String(l.expires_at).startsWith("2099"));
+          const expMs = Date.parse(l.expires_at || "");
+          const effectiveStatus = (l.status === "active" && !isLifetime && Number.isFinite(expMs) && expMs < Date.now())
+            ? "expired"
+            : l.status;
+          return {
+            ...l,
+            device_uid: dev?.device_uid || l.device_id,
+            site_name: dev?.site_name || "",
+            device_category: dev?.device_category || "nvr",
+            hardware_id: dev?.hardware_id || l.hardware_id_lock || "",
+            online: Boolean(dev?.online || (dev && p2p.isNvrUplinkConnected(dev.device_uid))),
+            relay_connected: dev ? p2p.isNvrUplinkConnected(dev.device_uid) : false,
+            org_name: org?.name || "",
+            vms_channels: Number(l.entitlements_json?.vms_channels || 32),
+            is_lifetime: isLifetime,
+            effective_status: effectiveStatus,
+          };
+        });
         return sendJson(req, res, 200, { licenses: list });
       }
       if (req.method === "POST" && pathname === "/api/v1/licenses/grant") {
-        const r = licensing.grantOrUpdateLicense(actor, body, ip);
+        const entIn = (body.entitlements && typeof body.entitlements === "object") ? { ...body.entitlements } : {};
+        const chRaw = body.vmsChannels ?? body.vms_channels ?? entIn.vms_channels;
+        if (chRaw !== undefined && chRaw !== null && chRaw !== "") entIn.vms_channels = Number(chRaw);
+        const r = licensing.grantOrUpdateLicense(
+          actor,
+          {
+            orgId: body.orgId || body.org_id || actingOrgHdr,
+            deviceId: body.deviceId || body.device_id,
+            deviceUid: body.deviceUid || body.device_uid,
+            hardwareId: body.hardwareId || body.hardware_id,
+            planCode: body.planCode || body.plan_code,
+            durationDays: body.durationDays ?? body.duration_days,
+            expiresAt: body.expiresAt || body.expires_at,
+            extendFromExisting: Boolean(body.extendFromExisting ?? body.extend_from_existing),
+            deploymentMode: body.deploymentMode || body.deployment_mode,
+            hardwareBinding: body.hardwareBinding || body.hardware_binding,
+            entitlements: entIn,
+            status: body.status,
+          },
+          ip
+        );
+        if (r.status === 200 && r.data?.license) {
+          const dev = store.state.devices.find((d) => d.id === r.data.license.device_id);
+          const pushed = dev
+            ? p2p.pushEventToNvr(dev.device_uid, {
+                type: "command",
+                command_type: "license_refresh",
+                plan_code: r.data.license.plan_code,
+                status: r.data.license.status,
+                channel_limit: Number(r.data.license.entitlements_json?.vms_channels || 32),
+              })
+            : false;
+          r.data.pushed_to_nvr = pushed;
+        }
         return sendJson(req, res, r.status, r.data || { error: r.error });
       }
       const mLicStatus = pathname.match(/^\/api\/v1\/licenses\/([^/]+)\/status$/);
@@ -1013,7 +1475,14 @@ export async function createVigilPortalApp({
         return sendJson(req, res, r.status, r.data || { error: r.error });
       }
       if (req.method === "GET" && pathname === "/api/v1/licenses/offline-keys") {
-        const list = store.filterByScope(store.state.offline_keys, actor, actingOrgHdr);
+        const list = store.filterByScope(store.state.offline_keys, actor, actingOrgHdr).map((k) => {
+          const org = store.state.organizations.find((o) => o.id === k.org_id);
+          return {
+            ...k,
+            org_name: org?.name || "",
+            vms_channels: Number(k.entitlements_json?.vms_channels || 32),
+          };
+        });
         return sendJson(req, res, 200, { keys: list });
       }
       if (req.method === "POST" && pathname === "/api/v1/licenses/offline-keys") {
@@ -1115,7 +1584,11 @@ export async function createVigilPortalApp({
         return sendJson(req, res, r.status, r.data || { error: r.error });
       }
       if (req.method === "GET" && pathname === "/api/v1/ota/releases") {
-        return sendJson(req, res, 200, { releases: store.state.ota_releases, otaPublicKeyPem: secrets.ota.publicKeyPem });
+        return sendJson(req, res, 200, {
+          releases: store.state.ota_releases,
+          otaPublicKeyPem: secrets.ota.publicKeyPem,
+          nvrOta: buildOtaSummarySnapshot(),
+        });
       }
       if (req.method === "POST" && pathname === "/api/v1/ota/releases") {
         const r = licensing.publishOtaRelease(actor, body, ip);
@@ -1195,6 +1668,60 @@ export async function createVigilPortalApp({
           targets: results,
         });
       }
+      if (req.method === "GET" && pathname === "/api/v1/company-profile") {
+        return sendJson(req, res, 200, { ok: true, profile: buildPublicCompanyProfile() });
+      }
+      if (req.method === "PUT" && pathname === "/api/v1/company-profile") {
+        if (actor.role !== "super_admin") {
+          return sendJson(req, res, 403, { error: "Only super_admin can update public company profile." });
+        }
+        const cp = store.state.company_profile || {};
+        const pick = (a, b, fb = "") => {
+          const val = a !== undefined ? a : b;
+          return val !== undefined ? String(val).trim().slice(0, 500) : fb;
+        };
+        cp.name = pick(body.companyName, body.company_name, cp.name);
+        cp.brandName = pick(body.brandName, body.brand_name, cp.brandName);
+        cp.tagline = pick(body.tagline, body.tagline, cp.tagline);
+        cp.aboutText = pick(body.aboutText, body.about_text, cp.aboutText);
+        cp.supportPhone = pick(body.supportPhone, body.support_phone, cp.supportPhone);
+        cp.whatsappNumber = pick(body.whatsappNumber, body.whatsapp_number, cp.whatsappNumber);
+        cp.supportEmail = pick(body.supportEmail, body.support_email, cp.supportEmail);
+        const nextSite = pick(body.website, body.website, cp.website);
+        cp.website = /^https?:\/\//i.test(String(nextSite || "").trim()) ? String(nextSite).trim() : (nextSite ? "" : cp.website);
+        cp.address = pick(body.address, body.address, cp.address);
+        cp.supportHours = pick(body.supportHours, body.support_hours, cp.supportHours);
+        if (Array.isArray(body.pricingPlans || body.pricing_plans)) {
+          const rawPlans = body.pricingPlans || body.pricing_plans;
+          if (rawPlans.length > 0 && rawPlans.length <= 8) {
+            cp.pricingPlans = rawPlans.map((p) => ({
+              id: String(p.id || "plan").slice(0, 32),
+              name: String(p.name || "Plan").slice(0, 64),
+              badge: String(p.badge || "").slice(0, 32),
+              channels: String(p.channels || "").slice(0, 32),
+              monthlyPrice: String(p.monthlyPrice || "").slice(0, 32),
+              yearlyPrice: String(p.yearlyPrice || "").slice(0, 32),
+              monthlyPeriod: String(p.monthlyPeriod || "/ month").slice(0, 32),
+              yearlyPeriod: String(p.yearlyPeriod || "/ year").slice(0, 32),
+              featured: Boolean(p.featured),
+              description: String(p.description || "").slice(0, 220),
+              features: Array.isArray(p.features) ? p.features.slice(0, 8).map((f) => String(f).slice(0, 120)) : [],
+            }));
+          }
+        }
+        store.state.company_profile = cp;
+        store.markDirty("company_profile");
+        appendAuditEntry(store, {
+          orgId: actor.org_id,
+          actorUserId: actor.id,
+          actorEmail: actor.email,
+          actorIp: ip,
+          action: "company_profile_update",
+          targetRef: "company_profile",
+          outcome: "success",
+        });
+        return sendJson(req, res, 200, { ok: true, profile: buildPublicCompanyProfile() });
+      }
 
       // P2P Zero-VPN Stream Tickets
       if (req.method === "POST" && pathname === "/api/v1/p2p/stream-ticket") {
@@ -1223,7 +1750,14 @@ export async function createVigilPortalApp({
         return sendJson(req, res, r.status, r.data || { error: r.error });
       }
       if (req.method === "POST" && pathname === "/api/v1/acs/sync-queue/flush") {
-        return sendJson(req, res, 200, accessControl.flushSyncQueue(actingOrgHdr || actor.org_id));
+        if (!["super_admin", "partner_admin", "org_owner", "operator"].includes(actor.role)) {
+          return sendJson(req, res, 403, { error: "Insufficient permissions to flush sync queue." });
+        }
+        const targetOrg = actingOrgHdr || actor.org_id;
+        if (!store.assertRecordScope({ org_id: targetOrg }, actor)) {
+          return sendJson(req, res, 403, { error: "Cross-tenant sync flush denied." });
+        }
+        return sendJson(req, res, 200, accessControl.flushSyncQueue(targetOrg));
       }
       if (req.method === "POST" && pathname === "/api/v1/acs/anti-passback-zones") {
         const r = accessControl.configureAntiPassbackZone(actor, { ...body, orgId: body.orgId || actingOrgHdr }, ip);
@@ -1296,8 +1830,8 @@ export async function createVigilPortalApp({
         return sendJson(req, res, 200, { logs });
       }
       if (req.method === "POST" && pathname === "/api/v1/audit-logs/verify") {
-        if (!["super_admin", "partner_admin", "org_owner"].includes(actor.role)) {
-          return sendJson(req, res, 403, { error: "Forbidden." });
+        if (actor.role !== "super_admin") {
+          return sendJson(req, res, 403, { error: "Platform super_admin required to verify global audit chain." });
         }
         return sendJson(req, res, 200, verifyAuditChain(store.state.audit_logs));
       }
@@ -1313,11 +1847,13 @@ export async function createVigilPortalApp({
 
   const attachUpgrade = (srv) => {
     srv.on("upgrade", (req, socket) => {
-      const u = new URL(req.url, "http://localhost");
-      if (u.pathname === "/ws/p2p") {
-        return p2p.handleWebSocketUpgrade(req, socket, u);
-      }
-      socket.destroy();
+      try {
+        const u = new URL(req.url || "/", "http://localhost");
+        if (u.pathname === "/ws/p2p") {
+          return p2p.handleWebSocketUpgrade(req, socket, u);
+        }
+      } catch {}
+      try { socket.destroy(); } catch {}
     });
   };
   attachUpgrade(httpServer);

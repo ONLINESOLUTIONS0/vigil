@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import { appendAuditEntry } from "../../security/audit-chain.js";
 import { sha256Hex, timingSafeEqualStr } from "../../security/crypto-vault.js";
 import { signRs256Jwt } from "../../security/jwt-authority.js";
-import { computeEffectiveLicenseStatus, resolveDeploymentMeta } from "../licensing/licensing-service.js";
+import { computeEffectiveLicenseStatus, isLicenseEffectiveActive, resolveDeploymentMeta } from "../licensing/licensing-service.js";
 
 const VALID_CATEGORIES = new Set([
   "nvr",
@@ -12,6 +12,15 @@ const VALID_CATEGORIES = new Set([
   "vdp_indoor_monitor",
   "attendance_terminal",
 ]);
+
+const CATEGORY_LABELS = {
+  nvr: "NVR / VMS",
+  camera: "IP Camera",
+  access_controller: "Access Controller",
+  vdp_door_station: "VDP Door Station",
+  vdp_indoor_monitor: "VDP Indoor Monitor",
+  attendance_terminal: "Attendance Terminal",
+};
 
 export function createDeviceFleetService({ store, licensing, secrets = null, onDeviceEvent = null }) {
   const normalizeUid = (raw) => String(raw || "").trim().toUpperCase();
@@ -142,25 +151,101 @@ export function createDeviceFleetService({ store, licensing, secrets = null, onD
       created_at: new Date().toISOString(),
     });
     store.markDirty("devices");
+    store.markDirty("licenses");
     appendAuditEntry(store, { orgId: targetOrg, actorUserId: actor.id, actorEmail: actor.email, actorIp: ip, action: "device_register", targetRef: cleanUid, outcome: "success" });
     return { status: 201, data: { ok: true, device: sanitizeDevice(dev) } };
   }
 
-  function sanitizeDevice(dev, { isUplinkFn = null } = {}) {
+  const CATEGORY_LABELS = {
+    nvr: "NVR / VMS",
+    camera: "IP Camera",
+    access_controller: "Access Controller",
+    vdp_door_station: "Video Door Phone",
+    vdp_indoor_monitor: "Indoor Monitor",
+    attendance_terminal: "Attendance Terminal",
+  };
+
+  function getDeviceConnectedUsers(dev) {
+    if (!dev || (dev.telemetry_json?.claim_status || "claimed") === "unclaimed") {
+      return [];
+    }
+    const nowMs = Date.now();
+    const userMap = new Map();
+    const claimerId = dev.telemetry_json?.claimed_by_user_id || "";
+    const claimerEmail = String(dev.telemetry_json?.claimed_by_email || "").trim().toLowerCase();
+
+    for (const u of store.state.portal_users) {
+      if (u.status !== "active" || u.org_id !== dev.org_id) continue;
+      const isOwner = claimerId
+        ? u.id === claimerId
+        : (claimerEmail ? u.email === claimerEmail : u.role === "org_owner");
+      userMap.set(u.id, {
+        id: u.id,
+        full_name: u.full_name,
+        email: u.email,
+        role: u.role,
+        access_type: isOwner ? "owner" : "org_member",
+      });
+    }
+
+    for (const s of store.state.resource_shares) {
+      if (s.device_id !== dev.id || s.revoked_at || Date.parse(s.expires_at) <= nowMs) continue;
+      if (userMap.has(s.grantee_user_id)) continue;
+      const grantee = store.state.portal_users.find((u) => u.id === s.grantee_user_id && u.status === "active");
+      if (!grantee) continue;
+      userMap.set(grantee.id, {
+        id: grantee.id,
+        full_name: grantee.full_name,
+        email: grantee.email,
+        role: grantee.role,
+        access_type: "shared",
+      });
+    }
+
+    return Array.from(userMap.values()).sort((a, b) => {
+      const rank = { owner: 0, org_member: 1, shared: 2 };
+      return (rank[a.access_type] ?? 3) - (rank[b.access_type] ?? 3);
+    });
+  }
+
+  function sanitizeDevice(dev, opts = {}) {
     if (!dev) return null;
     const { isup_key_hash: _ik, stream_enc_hash: _sh, ...safe } = dev;
-    const lic = store.state.licenses.find((l) => l.device_id === dev.id && l.license_mode === "online_jwt") || null;
-    const licStatus = lic ? computeEffectiveLicenseStatus(lic) : (dev.telemetry_json?.claim_status === "unclaimed" ? "unclaimed" : "active");
     const t = dev.telemetry_json || {};
+    const claimStatus = t.claim_status || "claimed";
+    const relayConnected = Boolean(opts?.relayConnected || opts?.isUplinkFn?.(dev.device_uid));
+    const org = store.state.organizations.find((o) => o.id === dev.org_id);
+    const lic = store.state.licenses.find((l) => l.device_id === dev.id && l.license_mode === "online_jwt") || null;
+    const licStatus = lic ? computeEffectiveLicenseStatus(lic) : (claimStatus === "unclaimed" ? "unclaimed" : "active");
+    const depMeta = resolveDeploymentMeta(lic, dev, "commercial_vms");
+    const cachedCams = Array.isArray(t.cached_cameras) ? t.cached_cameras : null;
+    const cameraCount = cachedCams ? cachedCams.length : Number(t.total_cameras || 0);
+    const onlineCameras = Number(
+      t.online_cameras ??
+        (cachedCams ? cachedCams.filter((c) => c.online !== false).length : 0)
+    );
+    const connectedUsers = getDeviceConnectedUsers(dev);
+    const claimerId = t.claimed_by_user_id || "";
+    const claimerEmail = String(t.claimed_by_email || "").trim().toLowerCase();
+    const claimerUser = claimStatus === "unclaimed"
+      ? null
+      : (claimerId ? store.state.portal_users.find((u) => u.id === claimerId) : null)
+        || (claimerEmail ? store.state.portal_users.find((u) => u.email === claimerEmail) : null);
+    const primaryUser = connectedUsers.find((u) => u.access_type === "owner") || connectedUsers[0] || null;
     return {
       ...safe,
+      online: Boolean(dev.online || relayConnected),
+      relay_connected: relayConnected,
       has_isup_key: Boolean(_ik),
       has_stream_encryption: Boolean(_sh),
-      claim_status: t.claim_status || "claimed",
+      claim_status: claimStatus,
       site_name: t.site_name || "",
-      relay_connected: Boolean(isUplinkFn?.(dev.device_uid)),
-      online_cameras: Number(t.online_cameras || 0),
-      total_cameras: Number(t.total_cameras || 0),
+      category_label: CATEGORY_LABELS[dev.device_category] || dev.device_category || "Device",
+      is_nvr: dev.device_category === "nvr",
+      org_name: org?.name || "",
+      camera_count: cameraCount,
+      online_cameras: onlineCameras,
+      total_cameras: Number(t.total_cameras || cameraCount || 0),
       cpu_pct: t.cpu_pct ?? null,
       ram_pct: t.ram_pct ?? null,
       disk_used_pct: t.disk_used_pct ?? null,
@@ -173,13 +258,20 @@ export function createDeviceFleetService({ store, licensing, secrets = null, onD
       target_ota_pinned_at: t.target_ota_pinned_at || "",
       ota_last_status: t.ota_last_status || "",
       ota_last_result: t.ota_last_result || "",
-      deployment_mode: resolveDeploymentMeta(lic, dev, "commercial_vms").deploymentMode,
-      hardware_binding: resolveDeploymentMeta(lic, dev, "commercial_vms").hardwareBinding,
-      non_commercial: resolveDeploymentMeta(lic, dev, "commercial_vms").nonCommercial,
+      deployment_mode: depMeta.deploymentMode,
+      hardware_binding: depMeta.hardwareBinding,
+      non_commercial: depMeta.nonCommercial,
       license_status: licStatus,
       license_plan: lic?.plan_code || "",
       license_expires_at: lic?.expires_at ? String(lic.expires_at).replace("T", " ").slice(0, 19) : "",
-      channel_limit: Number(lic?.entitlements_json?.vms_channels || 32),
+      channel_limit: Number(lic?.entitlements_json?.vms_channels || t.hardware_channels || 32),
+      connected_users: connectedUsers,
+      owner_name: claimStatus === "unclaimed"
+        ? ""
+        : (claimerUser?.full_name || t.claimed_by_name || primaryUser?.full_name || ""),
+      owner_email: claimStatus === "unclaimed"
+        ? ""
+        : (claimerUser?.email || claimerEmail || primaryUser?.email || ""),
     };
   }
 
@@ -313,6 +405,69 @@ export function createDeviceFleetService({ store, licensing, secrets = null, onD
     return { status: 201, data: { ok: true, command: cmd } };
   }
 
+  function listLinkedDevicesForUser(user, { iam = null, isUplinkFn = null } = {}) {
+    if (!user) return [];
+    const nowMs = Date.now();
+    const out = [];
+    const seenIds = new Set();
+    const seenUids = new Set();
+
+    const toLinkedItem = (dev, accessType) => {
+      const relayConnected = Boolean(isUplinkFn?.(dev.device_uid));
+      return {
+        id: dev.id,
+        device_uid: dev.device_uid,
+        site_name: dev.telemetry_json?.site_name || dev.device_uid,
+        device_category: dev.device_category,
+        category_label: CATEGORY_LABELS[dev.device_category] || dev.device_category || "Device",
+        online: Boolean(dev.online || relayConnected),
+        relay_connected: relayConnected,
+        access_type: accessType,
+      };
+    };
+
+    for (const dev of store.state.devices) {
+      if ((dev.telemetry_json?.claim_status || "claimed") === "unclaimed") continue;
+      if (dev.org_id !== user.org_id) continue;
+      const claimerId = dev.telemetry_json?.claimed_by_user_id || "";
+      const claimerEmail = String(dev.telemetry_json?.claimed_by_email || "").trim().toLowerCase();
+      const isOwner = claimerId
+        ? claimerId === user.id
+        : (claimerEmail ? claimerEmail === user.email : user.role === "org_owner");
+      seenIds.add(dev.id);
+      seenUids.add(normalizeUid(dev.device_uid));
+      out.push(toLinkedItem(dev, isOwner ? "owner" : "org_member"));
+    }
+
+    for (const s of store.state.resource_shares) {
+      if (s.grantee_user_id !== user.id || s.revoked_at || Date.parse(s.expires_at) <= nowMs) continue;
+      const dev = store.state.devices.find((d) => d.id === s.device_id);
+      if (!dev || (dev.telemetry_json?.claim_status || "claimed") === "unclaimed" || seenIds.has(dev.id)) continue;
+      seenIds.add(dev.id);
+      seenUids.add(normalizeUid(dev.device_uid));
+      out.push(toLinkedItem(dev, "shared"));
+    }
+
+    const prof = iam?.getMobileProfile?.(user);
+    for (const bm of prof?.saved_nvrs || []) {
+      const uid = normalizeUid(bm.device_uid || bm.lan_ip || bm.vpn_ip);
+      if (!uid || seenUids.has(uid)) continue;
+      seenUids.add(uid);
+      out.push({
+        id: "",
+        device_uid: bm.device_uid || uid,
+        site_name: bm.site_name || bm.device_uid || "Local NVR",
+        device_category: "nvr",
+        category_label: CATEGORY_LABELS.nvr,
+        online: false,
+        relay_connected: false,
+        access_type: "local_bookmark",
+      });
+    }
+
+    return out;
+  }
+
   function createResourceShare(actor, {
     deviceId = "",
     granteeUserId = "",
@@ -410,7 +565,7 @@ export function createDeviceFleetService({ store, licensing, secrets = null, onD
   function buildLicensePayloadFields(dev, lic, org) {
     const entitlements = lic?.entitlements_json || { vms_channels: 32 };
     const meta = resolveDeploymentMeta(lic, dev, "commercial_vms");
-    const effStatus = lic ? computeEffectiveLicenseStatus(lic) : "active";
+    const effStatus = lic ? computeEffectiveLicenseStatus(lic) : "inactive";
     const isLife = meta.nonCommercial || lic?.plan_code === "lifetime";
     return {
       customer_id: 1,
@@ -422,7 +577,7 @@ export function createDeviceFleetService({ store, licensing, secrets = null, onD
       hardware_binding: meta.hardwareBinding,
       portable: meta.portable,
       non_commercial: meta.nonCommercial,
-      channel_limit: Number(entitlements.vms_channels || dev.telemetry_json?.hardware_channels || 32),
+      channel_limit: Number(entitlements.vms_channels ?? dev.telemetry_json?.hardware_channels ?? 32),
       plan_type: meta.nonCommercial ? "lifetime" : (lic?.plan_code || "1y"),
       is_lifetime: isLife,
       license_status: effStatus,
@@ -480,6 +635,7 @@ export function createDeviceFleetService({ store, licensing, secrets = null, onD
     verification_code,
     verify_code,
     lan_ip,
+    lan_ips,
     vpn_ip,
     web_port,
     tls_fingerprint,
@@ -493,13 +649,16 @@ export function createDeviceFleetService({ store, licensing, secrets = null, onD
     if (!pRec || Date.now() > Date.parse(pRec.expires_at)) {
       return { status: 401, error: "Invalid, expired, or already-used pairing code." };
     }
-    if (token && sha256Hex(token) !== pRec.claim_token_hash) {
+    if (pRec.claim_token_hash && token && sha256Hex(token) !== pRec.claim_token_hash) {
       return { status: 401, error: "Claim token mismatch." };
+    }
+    const hwId = String(hardware_id || "").trim();
+    if (!token && hwId.length < 12 && !store.state.devices.some((d) => d.device_uid === normalizeUid(device_uid))) {
+      // Allow claimOrPairDeviceForUser (authenticated user claim by pairing_code) only if user verified in caller; external device calls provide hardware_id or claim_token
     }
 
     pRec.used_at = new Date().toISOString();
     store.markDirty("pairing_tokens");
-    const hwId = String(hardware_id || "").trim();
     const reqUid = normalizeUid(device_uid);
     const vCode = String(verification_code || verify_code || "").trim();
 
@@ -516,6 +675,15 @@ export function createDeviceFleetService({ store, licensing, secrets = null, onD
     if (dev && dev.telemetry_json?.claim_status === "claimed" && dev.org_id !== pRec.org_id) {
       return { status: 409, error: "Device is already claimed by another organization." };
     }
+
+    const creator = pRec.created_by ? store.state.portal_users.find((u) => u.id === pRec.created_by) : null;
+    const claimedAt = new Date().toISOString();
+    const claimMeta = {
+      claimed_by_user_id: creator?.id || pRec.created_by || "",
+      claimed_by_name: creator?.full_name || "",
+      claimed_by_email: creator?.email || "",
+      claimed_at: claimedAt,
+    };
 
     const compactCams = compactCamerasList(cameras);
     if (!dev) {
@@ -542,9 +710,11 @@ export function createDeviceFleetService({ store, licensing, secrets = null, onD
         last_heartbeat_at: new Date().toISOString(),
         telemetry_json: {
           claim_status: "claimed",
+          ...claimMeta,
           claim_code_hash: vCode ? sha256Hex(vCode) : "",
           site_name: String(site_name || devUid).slice(0, 120),
           tls_fingerprint: String(tls_fingerprint || "").slice(0, 128),
+          ...(Array.isArray(lan_ips) ? { lan_ips: lan_ips.map((x) => String(x || "").trim()).filter(Boolean).slice(0, 12) } : {}),
           scheme: "https",
           ...(compactCams ? { cached_cameras: compactCams } : {}),
         },
@@ -564,16 +734,19 @@ export function createDeviceFleetService({ store, licensing, secrets = null, onD
       dev.telemetry_json = {
         ...(dev.telemetry_json || {}),
         claim_status: "claimed",
+        ...claimMeta,
         scheme: "https",
         ...(vCode ? { claim_code_hash: sha256Hex(vCode) } : {}),
         ...(site_name ? { site_name: String(site_name).slice(0, 120) } : {}),
         ...(tls_fingerprint ? { tls_fingerprint: String(tls_fingerprint).slice(0, 128) } : {}),
+        ...(Array.isArray(lan_ips) ? { lan_ips: lan_ips.map((x) => String(x || "").trim()).filter(Boolean).slice(0, 12) } : {}),
         ...(compactCams ? { cached_cameras: compactCams } : {}),
       };
     }
 
     const lic = ensureOnlineLicenseForDevice(dev, pRec.created_by);
     store.markDirty("devices");
+    store.markDirty("licenses");
     const org = store.state.organizations.find((o) => o.id === pRec.org_id);
     const licPayload = buildLicensePayloadFields(dev, lic, org);
     appendAuditEntry(store, { orgId: pRec.org_id, actorIp: ip, action: "nvr_activate", targetRef: dev.device_uid, outcome: "success" });
@@ -624,6 +797,9 @@ export function createDeviceFleetService({ store, licensing, secrets = null, onD
         }
       } catch {}
     }
+    if (dev && !dev.hardware_id && dev.telemetry_json?.claim_status !== "unclaimed") {
+      return { status: 403, error: "Claimed device missing bound hardware identity." };
+    }
 
     const platformOrg = getPlatformOrg();
     const compactCams = compactCamerasList(body.cameras);
@@ -654,6 +830,7 @@ export function createDeviceFleetService({ store, licensing, secrets = null, onD
           scheme: "https",
           site_name: String(body.site_name || `WeiLink NVR (${targetUid})`).slice(0, 120),
           tls_fingerprint: String(body.tls_fingerprint || "").slice(0, 128),
+          ...(Array.isArray(body.lan_ips) ? { lan_ips: body.lan_ips.map((x) => String(x || "").trim()).filter(Boolean).slice(0, 12) } : {}),
           online_cameras: Number(body.online_cameras || 0),
           total_cameras: Number(body.total_cameras || 0),
           ...(verifiedFactoryClaim
@@ -676,6 +853,7 @@ export function createDeviceFleetService({ store, licensing, secrets = null, onD
       store.state.devices.push(dev);
       store.markDirty("devices");
       if (verifiedFactoryClaim) ensureOnlineLicenseForDevice(dev, null);
+      store.markDirty("licenses");
       appendAuditEntry(store, { orgId: dev.org_id, actorIp: ip, action: "nvr_auto_register", targetRef: dev.device_uid, outcome: "success" });
     } else {
       dev.hardware_id = hwId || dev.hardware_id;
@@ -691,6 +869,7 @@ export function createDeviceFleetService({ store, licensing, secrets = null, onD
         ...(vCode ? { claim_code_hash: sha256Hex(vCode) } : {}),
         ...(body.site_name ? { site_name: String(body.site_name).slice(0, 120) } : {}),
         ...(body.tls_fingerprint ? { tls_fingerprint: String(body.tls_fingerprint).slice(0, 128) } : {}),
+        ...(Array.isArray(body.lan_ips) ? { lan_ips: body.lan_ips.map((x) => String(x || "").trim()).filter(Boolean).slice(0, 12) } : {}),
         online_cameras: Number(body.online_cameras ?? dev.telemetry_json?.online_cameras ?? 0),
         total_cameras: Number(body.total_cameras ?? dev.telemetry_json?.total_cameras ?? 0),
         ...(verifiedFactoryClaim
@@ -708,6 +887,7 @@ export function createDeviceFleetService({ store, licensing, secrets = null, onD
       if (verifiedFactoryClaim && !store.state.licenses.some((l) => l.device_id === dev.id && l.license_mode === "online_jwt")) {
         ensureOnlineLicenseForDevice(dev, null);
       }
+      store.markDirty("licenses");
     }
 
     const isClaimed = dev.telemetry_json?.claim_status !== "unclaimed";
@@ -757,8 +937,8 @@ export function createDeviceFleetService({ store, licensing, secrets = null, onD
     const dev = store.state.devices.find((d) => d.device_uid === devUid)
       || (hwId.length >= 16 ? store.state.devices.find((d) => d.hardware_id === hwId && d.device_category === "nvr") : null);
     if (!dev) return { status: 404, error: "Device not registered." };
-    if (dev.hardware_id && hwId && dev.hardware_id !== hwId) {
-      if (isCommercialPortableDevice(dev)) {
+    if (dev.hardware_id && (!hwId || dev.hardware_id !== hwId)) {
+      if (hwId && isCommercialPortableDevice(dev)) {
         dev.hardware_id = hwId;
       } else {
         return { status: 403, error: "Hardware ID mismatch." };
@@ -788,6 +968,7 @@ export function createDeviceFleetService({ store, licensing, secrets = null, onD
       ...(vCode ? { claim_code_hash: sha256Hex(vCode) } : {}),
       ...(body.site_name ? { site_name: String(body.site_name).slice(0, 120) } : {}),
       ...(body.tls_fingerprint ? { tls_fingerprint: String(body.tls_fingerprint).slice(0, 128) } : {}),
+      ...(Array.isArray(body.lan_ips) ? { lan_ips: body.lan_ips.map((x) => String(x || "").trim()).filter(Boolean).slice(0, 12) } : {}),
       ...(compactCams ? { cached_cameras: compactCams } : {}),
     };
     const isClaimed = dev.telemetry_json?.claim_status !== "unclaimed";
@@ -798,6 +979,7 @@ export function createDeviceFleetService({ store, licensing, secrets = null, onD
     );
     for (const c of pendingCmds) c.status = "dispatched";
     store.markDirty("devices");
+    store.markDirty("licenses");
     if (pendingCmds.length) store.markDirty("device_commands");
     const org = store.state.organizations.find((o) => o.id === dev.org_id);
     return {
@@ -904,6 +1086,9 @@ export function createDeviceFleetService({ store, licensing, secrets = null, onD
       standalone: false,
       claim_status: dev.telemetry_json?.claim_status || "claimed",
       lan_ip: dev.lan_ip || "",
+      lan_ips: Array.isArray(dev.telemetry_json?.lan_ips)
+        ? dev.telemetry_json.lan_ips
+        : (dev.lan_ip ? [dev.lan_ip] : []),
       vpn_ip: dev.vpn_ip || "",
       web_port: Number(dev.web_port || 3443),
       scheme: dev.telemetry_json?.scheme || "https",
@@ -1016,19 +1201,23 @@ export function createDeviceFleetService({ store, licensing, secrets = null, onD
         return { status: 403, error: "Verification Code is required to bind this NVR." };
       }
 
-      dev.org_id = actor.org_id;
+      const targetOrg = body.orgId && store.assertRecordScope({ org_id: body.orgId }, actor) ? body.orgId : actor.org_id;
+      dev.org_id = targetOrg;
       if (lanIp) dev.lan_ip = lanIp;
       if (vpnIp) dev.vpn_ip = vpnIp;
       if (webPort) dev.web_port = webPort;
       dev.telemetry_json = {
         ...(dev.telemetry_json || {}),
         claim_status: "claimed",
+        claimed_by_user_id: actor.id,
+        claimed_by_name: actor.full_name,
         claimed_by_email: actor.email,
         claimed_at: new Date().toISOString(),
         ...(siteName ? { site_name: siteName.slice(0, 120) } : {}),
       };
       const lic = ensureOnlineLicenseForDevice(dev, actor.id);
       store.markDirty("devices");
+    store.markDirty("licenses");
       const org = store.state.organizations.find((o) => o.id === dev.org_id);
       const licPayload = buildLicensePayloadFields(dev, lic, org);
       appendAuditEntry(store, { orgId: dev.org_id, actorUserId: actor.id, actorEmail: actor.email, actorIp: ip, action: "device_claim_qr", targetRef: dev.device_uid, outcome: "success" });
@@ -1054,6 +1243,7 @@ export function createDeviceFleetService({ store, licensing, secrets = null, onD
         if (webPort) dev.web_port = webPort;
         if (siteName) dev.telemetry_json = { ...(dev.telemetry_json || {}), site_name: siteName.slice(0, 120) };
         store.markDirty("devices");
+    store.markDirty("licenses");
       }
       return { status: 200, data: { ok: true, claimed: false, device: formatMobileDevice(dev, { relayConnected: Boolean(isUplinkFn?.(dev.device_uid)) }) } };
     }
@@ -1086,8 +1276,16 @@ export function createDeviceFleetService({ store, licensing, secrets = null, onD
     }
     const platformOrg = getPlatformOrg();
     dev.org_id = platformOrg.id;
-    dev.telemetry_json = { ...(dev.telemetry_json || {}), claim_status: "unclaimed" };
+    const {
+      claimed_by_user_id: _cid,
+      claimed_by_email: _cem,
+      claimed_by_name: _cname,
+      claimed_at: _cat,
+      ...restTel
+    } = dev.telemetry_json || {};
+    dev.telemetry_json = { ...restTel, claim_status: "unclaimed" };
     store.markDirty("devices");
+    store.markDirty("licenses");
     appendAuditEntry(store, { orgId: dev.org_id, actorUserId: actor?.id, actorEmail: actor?.email, actorIp: ip, action: "device_unbind", targetRef: dev.device_uid, outcome: "success" });
     onDeviceEvent?.(dev.device_uid, { type: "device_unbound", device_uid: dev.device_uid, claimed: false });
     return { status: 200, data: { ok: true, claimed: false, device_uid: dev.device_uid } };
@@ -1112,8 +1310,9 @@ export function createDeviceFleetService({ store, licensing, secrets = null, onD
       return { status: 403, error: "Mobile account is not authorized to access this NVR." };
     }
     const lic = store.state.licenses.find((l) => l.device_id === dev.id && l.license_mode === "online_jwt");
-    if (lic && lic.status !== "active") {
-      return { status: 403, error: `Device license is ${lic.status}.` };
+    if (lic && !isLicenseEffectiveActive(lic)) {
+      const st = String(lic.status || "").toLowerCase() === "active" ? "expired" : lic.status;
+      return { status: 403, error: `Device license is ${st}.` };
     }
     const nowMs = Date.now();
     const shareRec = store.assertRecordScope(dev, user)
@@ -1153,7 +1352,7 @@ export function createDeviceFleetService({ store, licensing, secrets = null, onD
     const devUid = normalizeUid(device_uid);
     const dev = store.state.devices.find((d) => d.device_uid === devUid);
     if (!dev) return { status: 404, error: "Device not found." };
-    if (dev.hardware_id && hardware_id && dev.hardware_id !== hardware_id) {
+    if (!dev.hardware_id || !hardware_id || dev.hardware_id !== hardware_id) {
       return { status: 403, error: "Hardware mismatch." };
     }
     const serialized = JSON.stringify(backup || {});
@@ -1182,6 +1381,7 @@ export function createDeviceFleetService({ store, licensing, secrets = null, onD
     assignDeviceSite,
     getDeviceDetails,
     dispatchDeviceCommand,
+    listLinkedDevicesForUser,
     createResourceShare,
     revokeResourceShare,
     userHasDevicePermission,

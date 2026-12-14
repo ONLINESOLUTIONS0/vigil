@@ -9,6 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import tls from "node:tls";
 import test from "node:test";
+import zlib from "node:zlib";
 import { createVigilPortalApp } from "../src/server.js";
 import { hmacSha256Base64, sha256Hex } from "../src/security/crypto-vault.js";
 import { generateTotpCode } from "../src/security/totp.js";
@@ -27,7 +28,7 @@ function reqRaw(urlStr, { method = "GET", headers = {}, body = null } = {}) {
     };
     let payload = null;
     if (body !== null && body !== undefined) {
-      payload = Buffer.isBuffer(body) ? body : typeof body === "string" ? body : JSON.stringify(body);
+      payload = (typeof body === "string" || Buffer.isBuffer(body)) ? body : JSON.stringify(body);
       if (!opts.headers["Content-Type"]) opts.headers["Content-Type"] = "application/json";
       opts.headers["Content-Length"] = Buffer.byteLength(payload);
     }
@@ -35,11 +36,11 @@ function reqRaw(urlStr, { method = "GET", headers = {}, body = null } = {}) {
       const chunks = [];
       res.on("data", (c) => chunks.push(c));
       res.on("end", () => {
-        const rawBuf = Buffer.concat(chunks);
-        const text = rawBuf.toString("utf8");
+        const buf = Buffer.concat(chunks);
+        const text = buf.toString("utf8");
         let json = null;
         try { json = JSON.parse(text); } catch {}
-        resolve({ status: res.statusCode, headers: res.headers, text, json, rawBuf });
+        resolve({ status: res.statusCode, headers: res.headers, buf, rawBuf: buf, text, json });
       });
     });
     req.on("error", reject);
@@ -304,6 +305,7 @@ test("Full E2E: HTTP/HTTPS + Auth + Legacy NVR + ISUP 5.0 TLS + STUN/WS P2P + VD
 
     // Connect simulated NVR WebSocket uplink & respond to relayed HTTP requests
     let claimPushReceived = null;
+    let licensePushReceived = null;
     const uplinkSock = await new Promise((resolve, reject) => {
       const wsKey = crypto.randomBytes(16).toString("base64");
       const s = net.connect(ports.httpPort, "127.0.0.1", () => {
@@ -349,17 +351,36 @@ test("Full E2E: HTTP/HTTPS + Auth + Legacy NVR + ISUP 5.0 TLS + STUN/WS P2P + VD
           const msg = JSON.parse(buf.subarray(off, off + len).toString("utf8"));
           buf = buf.subarray(off + len);
           if (msg.type === "device_claimed") claimPushReceived = msg;
+          if (msg.type === "command" && msg.command_type === "license_refresh") licensePushReceived = msg;
           if (msg.type === "http_req") {
-            const payload = msg.path.startsWith("/mtx/hls/")
-              ? Buffer.from("#EXTM3U\n#EXT-X-VERSION:3\nseg0.ts\n", "utf8")
-              : Buffer.from(JSON.stringify({ ok: true, relayedFor: msg.vigilUser?.email || "", path: msg.path }), "utf8");
-            sendMaskedText({
-              type: "http_res",
-              reqId: msg.reqId,
-              status: 200,
-              headers: { "content-type": msg.path.startsWith("/mtx/hls/") ? "application/vnd.apple.mpegurl" : "application/json" },
-              bodyB64: payload.toString("base64"),
-            });
+            if (msg.path === "/mtx/hls/cam1-sub/redirect-test") {
+              sendMaskedText({
+                type: "http_res",
+                reqId: msg.reqId,
+                status: 302,
+                headers: { location: "/mtx/hls/cam1-sub/index.m3u8" },
+                bodyB64: "",
+              });
+            } else if (msg.path.endsWith(".mp4")) {
+              sendMaskedText({
+                type: "http_res",
+                reqId: msg.reqId,
+                status: 200,
+                headers: { "content-type": "video/mp4" },
+                bodyB64: Buffer.from("ftypmp42", "utf8").toString("base64"),
+              });
+            } else {
+              const payload = msg.path.startsWith("/mtx/hls/")
+                ? Buffer.from("#EXTM3U\n#EXT-X-VERSION:3\nseg0.ts\n", "utf8")
+                : Buffer.from(JSON.stringify({ ok: true, relayedFor: msg.vigilUser?.email || "", path: msg.path }), "utf8");
+              sendMaskedText({
+                type: "http_res",
+                reqId: msg.reqId,
+                status: 200,
+                headers: { "content-type": msg.path.startsWith("/mtx/hls/") ? "application/vnd.apple.mpegurl" : "application/json" },
+                bodyB64: payload.toString("base64"),
+              });
+            }
           }
         }
       });
@@ -367,6 +388,18 @@ test("Full E2E: HTTP/HTTPS + Auth + Legacy NVR + ISUP 5.0 TLS + STUN/WS P2P + VD
     });
 
     try {
+      const preClaimDevs = await reqRaw(`${httpsBase}/api/v1/devices`, {
+        headers: { Authorization: `Bearer ${bearer}` },
+      });
+      assert.equal(preClaimDevs.status, 200);
+      const autoDevPre = preClaimDevs.json.devices.find((d) => d.device_uid === "VGL-AUTO-01");
+      assert.ok(autoDevPre, "Unclaimed auto-registered NVR should appear in super_admin device list");
+      assert.equal(autoDevPre.category_label, "NVR / VMS");
+      assert.equal(autoDevPre.claim_status, "unclaimed");
+      assert.equal(autoDevPre.relay_connected, true);
+      assert.equal(autoDevPre.owner_email, "");
+      assert.equal(autoDevPre.connected_users.length, 0);
+
       const mobReg = await reqRaw(`${httpsBase}/api/nvr/mobile/register`, {
         method: "POST",
         body: { name: "Mobile Admin", email: "mobadmin@acme.test", password: "Str0ng!MobUser#26" },
@@ -393,6 +426,60 @@ test("Full E2E: HTTP/HTTPS + Auth + Legacy NVR + ISUP 5.0 TLS + STUN/WS P2P + VD
       await new Promise((r) => setTimeout(r, 40));
       assert.ok(claimPushReceived && claimPushReceived.claimed === true, "NVR uplink should receive instant device_claimed push");
 
+      // Verify enriched /api/v1/devices and /api/v1/users clearly separate NVR ownership & user linkage
+      const postClaimDevs = await reqRaw(`${httpsBase}/api/v1/devices`, {
+        headers: { Authorization: `Bearer ${bearer}` },
+      });
+      assert.equal(postClaimDevs.status, 200);
+      const autoDevClaimed = postClaimDevs.json.devices.find((d) => d.device_uid === "VGL-AUTO-01");
+      assert.ok(autoDevClaimed);
+      assert.equal(autoDevClaimed.claim_status, "claimed");
+      assert.equal(autoDevClaimed.owner_email, "mobadmin@acme.test");
+      assert.equal(autoDevClaimed.relay_connected, true);
+      assert.equal(autoDevClaimed.camera_count, 1);
+      assert.ok(autoDevClaimed.connected_users.some((u) => u.email === "mobadmin@acme.test" && u.access_type === "owner"));
+
+      const usersAfterClaim = await reqRaw(`${httpsBase}/api/v1/users`, {
+        headers: { Authorization: `Bearer ${bearer}` },
+      });
+      assert.equal(usersAfterClaim.status, 200);
+      const mobUserRow = usersAfterClaim.json.users.find((u) => u.email === "mobadmin@acme.test");
+      assert.ok(mobUserRow);
+      assert.ok(mobUserRow.org_name);
+      assert.equal(mobUserRow.nvr_count, 1);
+      assert.equal(mobUserRow.linked_nvrs[0].device_uid, "VGL-AUTO-01");
+      assert.equal(mobUserRow.linked_nvrs[0].relay_connected, true);
+
+      const guestCreate = await reqRaw(`${httpsBase}/api/v1/users`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${bearer}` },
+        body: { fullName: "Guest Viewer", email: "guestviewer@vigil-portal.local", role: "viewer", password: "Vgl!Gu3stV1ew#2026" },
+      });
+      assert.equal(guestCreate.status, 201);
+
+      const shareRes = await reqRaw(`${httpsBase}/api/v1/shares`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${bearer}` },
+        body: { deviceId: autoDevClaimed.id, recipientEmail: "guestviewer@vigil-portal.local", canLive: true, validHours: 24 },
+      });
+      assert.equal(shareRes.status, 201);
+
+      const postShareDevs = await reqRaw(`${httpsBase}/api/v1/devices`, {
+        headers: { Authorization: `Bearer ${bearer}` },
+      });
+      const autoDevShared = postShareDevs.json.devices.find((d) => d.device_uid === "VGL-AUTO-01");
+      assert.ok(autoDevShared.connected_users.some((u) => u.email === "guestviewer@vigil-portal.local" && u.access_type === "shared"));
+
+      const usersAfterShare = await reqRaw(`${httpsBase}/api/v1/users`, {
+        headers: { Authorization: `Bearer ${bearer}` },
+      });
+      const guestUserRow = usersAfterShare.json.users.find((u) => u.email === "guestviewer@vigil-portal.local");
+      assert.ok(guestUserRow);
+      assert.equal(guestUserRow.nvr_count, 2); // 1 claimed org NVR from step 3 + 1 shared NVR
+      const guestSharedNvr = guestUserRow.linked_nvrs.find((n) => n.device_uid === "VGL-AUTO-01");
+      assert.ok(guestSharedNvr);
+      assert.equal(guestSharedNvr.access_type, "shared");
+
       const vdOk = await reqRaw(`${httpsBase}/api/nvr/mobile/verify-device`, {
         method: "POST",
         body: { mobile_token: mobTok, device_uid: "VGL-AUTO-01" },
@@ -407,25 +494,44 @@ test("Full E2E: HTTP/HTTPS + Auth + Legacy NVR + ISUP 5.0 TLS + STUN/WS P2P + VD
       });
       assert.equal(bootRes.status, 200);
       assert.equal(bootRes.json.relay_connected, true);
-      assert.ok(bootRes.json.relay_sid);
+      assert.equal(bootRes.json.mode, "p2p_only");
+      assert.equal(bootRes.json.media_relay_disabled, true);
+      assert.equal(bootRes.json.relay_stream_base, "");
+      assert.equal(bootRes.json.relay_base_url, "");
+      assert.equal(bootRes.json.relay_sid, "");
+      assert.ok(
+        Array.isArray(bootRes.json.iceServers) &&
+          bootRes.json.iceServers.every((s) => !(s.urls || []).some((u) => String(u).startsWith("turn"))),
+        "p2p-bootstrap must not emit TURN relay servers in zero-bandwidth mode"
+      );
 
-      // Test Relay REST API + Scoped HLS relay!
+      // Lightweight JSON portal control metadata works over relay, while ALL cloud media streaming is strictly blocked (403)
       const relCams = await reqRaw(`${httpsBase}/api/nvr/relay/VGL-AUTO-01/api/cameras`, {
         headers: { Authorization: `Bearer ${mobTok}` },
       });
       assert.equal(relCams.status, 200);
       assert.equal(relCams.json.relayedFor, "mobadmin@acme.test");
 
-      const relHls = await reqRaw(`${httpsBase}/api/nvr/r/${bootRes.json.relay_sid}/mtx/hls/cam1-sub/index.m3u8`);
-      assert.equal(relHls.status, 200);
-      assert.match(relHls.text, /#EXTM3U/);
+      const blockedScoped = await reqRaw(`${httpsBase}/api/nvr/r/any-sid/mtx/hls/cam1-sub/index.m3u8`);
+      assert.equal(blockedScoped.status, 403);
+      assert.equal(blockedScoped.json.code, "CLOUD_MEDIA_RELAY_DISABLED");
 
-      const relForbidden = await reqRaw(`${httpsBase}/api/nvr/r/${bootRes.json.relay_sid}/api/settings`);
-      assert.equal(relForbidden.status, 403);
+      const blockedRelayHls = await reqRaw(`${httpsBase}/api/nvr/relay/VGL-AUTO-01/mtx/hls/cam1-sub/index.m3u8`, {
+        headers: { Authorization: `Bearer ${mobTok}` },
+      });
+      assert.equal(blockedRelayHls.status, 403);
+      assert.equal(blockedRelayHls.json.code, "CLOUD_MEDIA_RELAY_DISABLED");
+
+      const blockedRelayRec = await reqRaw(`${httpsBase}/api/nvr/relay/VGL-AUTO-01/api/recordings/stream?file=clip.mp4`, {
+        headers: { Authorization: `Bearer ${mobTok}` },
+      });
+      assert.equal(blockedRelayRec.status, 403);
+      assert.equal(blockedRelayRec.json.code, "CLOUD_MEDIA_RELAY_DISABLED");
 
       const cpRes = await reqRaw(`${httpsBase}/api/public/company-profile`);
       assert.equal(cpRes.status, 200);
       assert.ok(cpRes.json.profile.company_name);
+      assert.ok(Array.isArray(cpRes.json.profile.pricing_plans) && cpRes.json.profile.pricing_plans.length >= 4);
 
       // Self-service landing & registration page (/register & /activate) + channel-slab quote + checkout + /api/nvr/sync-license
       const actUi = await reqRaw(`${httpsBase}/register?device_uid=VGL-AUTO-01&channels=7`);
@@ -523,6 +629,133 @@ test("Full E2E: HTTP/HTTPS + Auth + Legacy NVR + ISUP 5.0 TLS + STUN/WS P2P + VD
       assert.equal(detRes.status, 200);
       assert.equal(detRes.json.device.site_name, "HQ Tower");
       assert.ok(detRes.json.commands.length >= 1);
+
+      const cpUpd = await reqRaw(`${httpsBase}/api/v1/company-profile`, {
+        method: "PUT",
+        headers: { Authorization: `Bearer ${bearer}` },
+        body: {
+          companyName: "Aief Business Solutions Private Limited",
+          supportPhone: "+91-9876543210",
+          supportEmail: "sales@absnet.in",
+        },
+      });
+      assert.equal(cpUpd.status, 200);
+      assert.equal(cpUpd.json.profile.support_phone, "+91-9876543210");
+
+      const cpAfter = await reqRaw(`${httpsBase}/api/public/company-profile`);
+      assert.equal(cpAfter.json.profile.support_phone, "+91-9876543210");
+      assert.equal(cpAfter.json.profile.support_email, "sales@absnet.in");
+
+      const cpDenied = await reqRaw(`${httpsBase}/api/v1/company-profile`, {
+        method: "PUT",
+        headers: { Authorization: `Bearer ${mobTok}` },
+        body: { companyName: "Unauthorized" },
+      });
+      assert.equal(cpDenied.status, 403);
+
+      // Verify Vigil Portal NVR OTA distribution endpoints (/api/v1/ota/upload -> /api/nvr/software/version + /bundle)
+      const otaEmpty = await reqRaw(`${httpsBase}/api/nvr/software/version?channel=windows`);
+      assert.equal(otaEmpty.status, 200);
+      assert.equal(otaEmpty.json.bundle_ready, false);
+
+      const sampleArchive = zlib.gzipSync(Buffer.from("mock-nvr-tar-gz-payload-fc5c652", "utf8"));
+      const expectedSha = crypto.createHash("sha256").update(sampleArchive).digest("hex");
+      const otaUpOk = await reqRaw(`${httpsBase}/api/v1/ota/upload?channel=windows&commit=fc5c652&message=ChannelLimitFix`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${bearer}`, "Content-Type": "application/gzip" },
+        body: sampleArchive,
+      });
+      assert.equal(otaUpOk.status, 200);
+      assert.equal(otaUpOk.json.commit, "fc5c652");
+      assert.equal(otaUpOk.json.sha256, expectedSha);
+
+      const otaVer = await reqRaw(`${httpsBase}/api/nvr/software/version?channel=windows`);
+      assert.equal(otaVer.status, 200);
+      assert.equal(otaVer.json.bundle_ready, true);
+      assert.equal(otaVer.json.commit, "fc5c652");
+      assert.equal(otaVer.json.sha256, expectedSha);
+      assert.equal(otaVer.json.download_url, "/api/nvr/software/bundle?channel=windows");
+
+      const otaDl = await reqRaw(`${httpsBase}/api/nvr/software/bundle?channel=windows`);
+      assert.equal(otaDl.status, 200);
+      assert.equal(Buffer.compare(otaDl.buf, sampleArchive), 0);
+
+      // Verify CI deploy key auth gate on /api/v1/ota/upload
+      const origDeployKey = process.env.VIGIL_OTA_DEPLOY_KEY;
+      process.env.VIGIL_OTA_DEPLOY_KEY = "ci-secret-key-999";
+      try {
+        const badKey = await reqRaw(`${httpsBase}/api/v1/ota/upload?channel=linux&commit=testbad`, {
+          method: "POST",
+          headers: { "X-Vigil-Ota-Key": "wrong-key", "Content-Type": "application/gzip" },
+          body: sampleArchive,
+        });
+        assert.equal(badKey.status, 401);
+
+        const goodKey = await reqRaw(`${httpsBase}/api/v1/ota/upload?channel=linux&commit=lin123`, {
+          method: "POST",
+          headers: { "X-Vigil-Ota-Key": "ci-secret-key-999", "Content-Type": "application/gzip" },
+          body: sampleArchive,
+        });
+        assert.equal(goodKey.status, 200);
+        assert.equal(goodKey.json.channel, "linux");
+      } finally {
+        if (origDeployKey === undefined) delete process.env.VIGIL_OTA_DEPLOY_KEY;
+        else process.env.VIGIL_OTA_DEPLOY_KEY = origDeployKey;
+      }
+
+      // Verify Online Cloud Licensing API (plan/channel/status updates + instant WSS push + enriched tables)
+      const grantTrial = await reqRaw(`${httpsBase}/api/v1/licenses/grant`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${bearer}` },
+        body: { deviceId: autoDevClaimed.id, planCode: "trial", vmsChannels: 16, status: "active" },
+      });
+      assert.equal(grantTrial.status, 200);
+      assert.equal(grantTrial.json.pushed_to_nvr, true);
+      assert.equal(grantTrial.json.license.plan_code, "trial");
+      assert.equal(grantTrial.json.license.entitlements_json.vms_channels, 16);
+      await new Promise((r) => setTimeout(r, 40));
+      assert.ok(licensePushReceived && licensePushReceived.channel_limit === 16);
+
+      const grantSusp = await reqRaw(`${httpsBase}/api/v1/licenses/grant`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${bearer}` },
+        body: { deviceId: autoDevClaimed.id, planCode: "1m", vmsChannels: 16, status: "suspended" },
+      });
+      assert.equal(grantSusp.status, 200);
+      assert.equal(grantSusp.json.license.status, "suspended");
+
+      const licList = await reqRaw(`${httpsBase}/api/v1/licenses`, {
+        headers: { Authorization: `Bearer ${bearer}` },
+      });
+      assert.equal(licList.status, 200);
+      const autoLic = licList.json.licenses.find((l) => l.device_uid === "VGL-AUTO-01");
+      assert.ok(autoLic);
+      assert.ok(autoLic.org_name);
+      assert.equal(autoLic.vms_channels, 16);
+      assert.equal(autoLic.effective_status, "suspended");
+
+      const grantRestore = await reqRaw(`${httpsBase}/api/v1/licenses/grant`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${bearer}` },
+        body: { deviceId: autoDevClaimed.id, planCode: "1y", vmsChannels: 32, status: "active" },
+      });
+      assert.equal(grantRestore.status, 200);
+
+      const off1m = await reqRaw(`${httpsBase}/api/v1/licenses/offline-keys`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${bearer}` },
+        body: { deviceUid: "VGL-AUTO-01", hardwareId: hwId, planCode: "1m", entitlements: { vms_channels: 24 } },
+      });
+      assert.equal(off1m.status, 201);
+      const off1mExpMs = Date.parse(off1m.json.key.expires_at.replace(" ", "T") + "Z");
+      const diffDays1m = (off1mExpMs - Date.now()) / 86400_000;
+      assert.ok(diffDays1m > 28 && diffDays1m < 32, `Expected ~30d expiry for 1m offline key, got ${diffDays1m}`);
+
+      const offList = await reqRaw(`${httpsBase}/api/v1/licenses/offline-keys`, {
+        headers: { Authorization: `Bearer ${bearer}` },
+      });
+      assert.equal(offList.status, 200);
+      assert.ok(offList.json.keys.some((k) => k.device_uid === "VGL-AUTO-01" && k.vms_channels === 24));
     } finally {
       uplinkSock.destroy();
     }
@@ -628,7 +861,7 @@ test("End-to-end SMTP test email, Upgrade Delta + GST quote, CI OTA upload/downl
       headers: { "Content-Type": "application/gzip", "X-Vigil-Ota-Key": "ota-test-deploy-key-2026" },
       body: fakeBundle,
     });
-    assert.equal(upOta.status, 201);
+    assert.equal(upOta.status, 200);
     assert.equal(upOta.json.ok, true);
     assert.equal(upOta.json.release.component, "nvr-linux");
     assert.ok(upOta.json.release.signature);
@@ -900,7 +1133,7 @@ test("End-to-end SMTP test email, Upgrade Delta + GST quote, CI OTA upload/downl
         body: targetedBundle,
       }
     );
-    assert.equal(upTargetedOta.status, 201);
+    assert.equal(upTargetedOta.status, 200);
     const r2 = upTargetedOta.json.release;
     assert.deepEqual(r2.target_device_uids, ["VGL-E2E-NVR2"]);
     assert.ok(r2.bundle_signature);

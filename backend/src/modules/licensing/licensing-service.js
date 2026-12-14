@@ -3,6 +3,29 @@ import { appendAuditEntry } from "../../security/audit-chain.js";
 import { signEd25519Data, signRs256Jwt, verifyRs256Jwt } from "../../security/jwt-authority.js";
 
 const LIFETIME_EXP = "2099-12-31 23:59:59";
+const PLAN_DEFAULT_DAYS = {
+  trial: 7,
+  "1m": 30,
+  "3m": 90,
+  "6m": 180,
+  "1y": 365,
+};
+const ALLOWED_LICENSE_STATUSES = new Set(["active", "suspended", "revoked", "expired"]);
+const DEFAULT_ENTITLEMENTS = { vms_channels: 32, acs_doors: 4, vdp_stations: 2, attendance_terminals: 2, cloud_relay_gb: 25 };
+
+function normalizeVmsChannels(raw, fallback = 32) {
+  const parsed = Math.round(Number(raw));
+  return Number.isFinite(parsed) && parsed >= 1 ? Math.min(256, parsed) : fallback;
+}
+
+export function isLicenseEffectiveActive(lic) {
+  if (!lic) return false;
+  if (String(lic.status || "").toLowerCase() !== "active") return false;
+  const exp = String(lic.expires_at || "").trim();
+  if (!exp || exp.startsWith("2099")) return true;
+  const ts = Date.parse(exp.includes("T") ? exp : `${exp.replace(" ", "T")}Z`);
+  return !Number.isFinite(ts) || Date.now() <= ts;
+}
 
 export function computeEffectiveLicenseStatus(lic, nowMs = Date.now()) {
   if (!lic) return "unlicensed";
@@ -41,19 +64,23 @@ export function resolveDeploymentMeta(lic, device = null, fallbackMode = "commer
 export function createLicensingService({ store, secrets }) {
   function issueOnlineLicenseJwt(device, orgName = "") {
     const lic = store.state.licenses.find((l) => l.device_id === device.id && l.license_mode === "online_jwt") || {
-      plan_code: "1y",
+      plan_code: device.telemetry_json?.deployment_mode === "non_commercial_hardware" ? "lifetime" : "trial",
       deployment_mode: device.telemetry_json?.deployment_mode || "commercial_vms",
       hardware_binding: device.telemetry_json?.deployment_mode === "non_commercial_hardware" ? "hardware_locked" : "portable",
-      entitlements_json: { vms_channels: 32, acs_doors: 4, vdp_stations: 2, attendance_terminals: 2, cloud_relay_gb: 25 },
-      status: "active",
-      expires_at: new Date(Date.now() + 365 * 86400_000).toISOString(),
+      entitlements_json: device.telemetry_json?.deployment_mode === "non_commercial_hardware"
+        ? { vms_channels: Number(device.telemetry_json?.hardware_channels || 8), acs_doors: 4, vdp_stations: 2, attendance_terminals: 2 }
+        : { vms_channels: 0, acs_doors: 0, vdp_stations: 0, attendance_terminals: 0, cloud_relay_gb: 0 },
+      status: device.telemetry_json?.deployment_mode === "non_commercial_hardware" ? "active" : "inactive",
+      expires_at: device.telemetry_json?.deployment_mode === "non_commercial_hardware" ? "2099-12-31T23:59:59Z" : new Date().toISOString(),
     };
     const meta = resolveDeploymentMeta(lic, device);
     const isLifetime = meta.nonCommercial || lic.plan_code === "lifetime" || Boolean(lic.expires_at && String(lic.expires_at).startsWith("2099"));
+    const effStatus = String(lic.status || "").toLowerCase() === "active" && !isLifetime && !isLicenseEffectiveActive(lic)
+      ? "expired"
+      : String(lic.status || "inactive").toLowerCase();
     const expDateStr = isLifetime
       ? LIFETIME_EXP
-      : new Date(lic.expires_at || Date.now() + 365 * 86400_000).toISOString().replace("T", " ").slice(0, 19);
-    const effStatus = computeEffectiveLicenseStatus(lic);
+      : new Date(lic.expires_at || Date.now()).toISOString().replace("T", " ").slice(0, 19);
     const graceHours = 720;
     const graceExpSec = Math.floor(Date.now() / 1000) + graceHours * 3600;
     const licExpSec = isLifetime ? graceExpSec : Math.min(graceExpSec, Math.floor(Date.parse(lic.expires_at || Date.now()) / 1000));
@@ -68,7 +95,7 @@ export function createLicensingService({ store, secrets }) {
         device_uid: device.device_uid,
         org_id: device.org_id,
         company_name: orgName,
-        site_name: device.telemetry_json?.site_name || device.device_uid,
+        site_name: device.telemetry_json?.site_name || device.site_name || device.device_uid,
         vpn_enabled: device.uplink_mode === "p2p" || device.uplink_mode === "isup5",
         allowed_subnets: Array.isArray(device.allowed_subnets) ? device.allowed_subnets : [],
         hardware_id: device.hardware_id || "",
@@ -76,10 +103,11 @@ export function createLicensingService({ store, secrets }) {
         hardware_binding: meta.hardwareBinding,
         portable: meta.portable,
         non_commercial: meta.nonCommercial,
-        channel_limit: Number(entitlements.vms_channels || 32),
+        channel_limit: Number(entitlements.vms_channels ?? 32),
         entitlements,
         plan_type: meta.nonCommercial ? "lifetime" : lic.plan_code,
         is_lifetime: isLifetime,
+        ...(lic.trial_override ? { trial_override: true } : {}),
         license_status: effStatus,
         license_expires_at: expDateStr,
         offline_grace_hours: graceHours,
@@ -117,16 +145,20 @@ export function createLicensingService({ store, secrets }) {
     deviceUid = "",
     hardwareId = "",
     planCode = "1y",
-    durationDays = 365,
+    durationDays = null,
     expiresAt = "",
     extendFromExisting = false,
     deploymentMode = "",
     hardwareBinding = "",
-    entitlements = { vms_channels: 32, acs_doors: 4, vdp_stations: 2, attendance_terminals: 2 },
+    entitlements = {},
     status = "active",
   }, ip = "") {
     if (!["super_admin", "partner_admin"].includes(actor.role)) {
       return { status: 403, error: "Admin/Partner role required to issue licenses." };
+    }
+    const cleanStatus = String(status || "active").trim().toLowerCase();
+    if (!ALLOWED_LICENSE_STATUSES.has(cleanStatus)) {
+      return { status: 400, error: "Invalid license status." };
     }
     const normUid = String(deviceUid || "").trim().toUpperCase();
     const dev = store.state.devices.find(
@@ -146,20 +178,30 @@ export function createLicensingService({ store, secrets }) {
     if (meta.nonCommercial && !dev.hardware_id && String(hardwareId || "").trim().length < 16) {
       return { status: 400, error: "Valid hardware_id (>=16 hex chars) is required for Non-Commercial Hardware NVR." };
     }
-    const effPlanCode = meta.nonCommercial ? "lifetime" : planCode;
-    const mergedEnt = {
+    const cleanPlan = meta.nonCommercial ? "lifetime" : String(planCode || "1y").trim().toLowerCase();
+    const parsedDays = Number(durationDays);
+    const resolvedDays = Number.isFinite(parsedDays) && parsedDays > 0
+      ? Math.min(3650, Math.round(parsedDays))
+      : (PLAN_DEFAULT_DAYS[cleanPlan] || 30);
+    const isLife = cleanPlan === "lifetime";
+
+    let resolvedExpiresAt;
+    try {
+      resolvedExpiresAt = resolveExpiryIso({ planCode: cleanPlan, durationDays: resolvedDays, expiresAt, existingLic: lic, extendFromExisting });
+    } catch (err) {
+      return { status: 400, error: err.message };
+    }
+
+    const baseEnt = { ...DEFAULT_ENTITLEMENTS, ...(lic?.entitlements_json || {}) };
+    const nextEnt = {
+      ...baseEnt,
       ...(entitlements || {}),
       deployment_mode: meta.deploymentMode,
       hardware_binding: meta.hardwareBinding,
       non_commercial: meta.nonCommercial,
     };
-
-    let resolvedExpiresAt;
-    try {
-      resolvedExpiresAt = resolveExpiryIso({ planCode: effPlanCode, durationDays, expiresAt, existingLic: lic, extendFromExisting });
-    } catch (err) {
-      return { status: 400, error: err.message };
-    }
+    nextEnt.vms_channels = normalizeVmsChannels(nextEnt.vms_channels, Number(baseEnt.vms_channels || 32));
+    const nowIso = new Date().toISOString();
 
     dev.telemetry_json = {
       ...(dev.telemetry_json || {}),
@@ -174,28 +216,43 @@ export function createLicensingService({ store, secrets }) {
         org_id: orgId || dev.org_id,
         device_id: dev.id,
         license_mode: "online_jwt",
-        plan_code: effPlanCode,
+        plan_code: cleanPlan,
         deployment_mode: meta.deploymentMode,
         hardware_binding: meta.hardwareBinding,
-        entitlements_json: mergedEnt,
+        entitlements_json: nextEnt,
         hardware_id_lock: meta.portable ? "" : (dev.hardware_id || ""),
-        status,
+        status: cleanStatus,
         expires_at: resolvedExpiresAt,
+        ...(cleanPlan === "trial" ? { trial_override: true } : {}),
         issued_by: actor.id,
-        created_at: new Date().toISOString(),
+        created_at: nowIso,
+        updated_at: nowIso,
+        updated_by: actor.id,
       };
       store.state.licenses.push(lic);
     } else {
-      lic.plan_code = effPlanCode;
+      lic.plan_code = cleanPlan;
       lic.deployment_mode = meta.deploymentMode;
       lic.hardware_binding = meta.hardwareBinding;
-      lic.entitlements_json = mergedEnt;
-      lic.status = status;
+      lic.entitlements_json = nextEnt;
+      lic.status = cleanStatus;
       lic.expires_at = resolvedExpiresAt;
+      lic.trial_override = cleanPlan === "trial";
       lic.hardware_id_lock = meta.portable ? "" : (dev.hardware_id || lic.hardware_id_lock);
+      lic.updated_at = nowIso;
+      lic.updated_by = actor.id;
     }
     store.markDirty("licenses");
-    appendAuditEntry(store, { orgId: dev.org_id, actorUserId: actor.id, actorEmail: actor.email, actorIp: ip, action: "license_issue", targetRef: dev.device_uid, outcome: "success", details: { planCode: effPlanCode, deploymentMode: meta.deploymentMode, hardwareBinding: meta.hardwareBinding, status, expiresAt: resolvedExpiresAt, entitlements: mergedEnt } });
+    appendAuditEntry(store, {
+      orgId: dev.org_id,
+      actorUserId: actor.id,
+      actorEmail: actor.email,
+      actorIp: ip,
+      action: "license_issue",
+      targetRef: dev.device_uid,
+      outcome: "success",
+      details: { planCode: cleanPlan, deploymentMode: meta.deploymentMode, hardwareBinding: meta.hardwareBinding, durationDays: isLife ? null : resolvedDays, status: cleanStatus, expiresAt: resolvedExpiresAt, entitlements: nextEnt },
+    });
     const org = store.state.organizations.find((o) => o.id === dev.org_id);
     const jwt = issueOnlineLicenseJwt(dev, org?.name || "");
     return { status: 200, data: { ok: true, license: lic, license_jwt: jwt } };
@@ -282,21 +339,29 @@ export function createLicensingService({ store, secrets }) {
     deviceUid = "",
     hardwareId = "",
     planCode = "1y",
-    durationDays = 365,
+    durationDays = null,
     expiresAt = "",
     deploymentMode = "commercial_vms",
     hardwareBinding = "",
     portable = false,
-    entitlements = { vms_channels: 32, acs_doors: 4, vdp_stations: 2, attendance_terminals: 2 },
+    entitlements = {},
     prefix = "VGL1",
   }, ip = "") {
     if (!["super_admin", "partner_admin"].includes(actor.role)) {
       return { status: 403, error: "Admin/Partner role required to generate offline keys." };
     }
+    const targetOrg = orgId || actor.org_id;
+    if (!store.assertRecordScope({ org_id: targetOrg }, actor)) {
+      return { status: 403, error: "Cross-tenant offline license key issuance denied." };
+    }
     const normUid = String(deviceUid || "").trim().toUpperCase();
-    const matchedDev = normUid
-      ? store.state.devices.find((d) => d.device_uid === normUid && store.assertRecordScope(d, actor))
-      : null;
+    let matchedDev = null;
+    if (normUid) {
+      matchedDev = store.state.devices.find((d) => d.device_uid === normUid) || null;
+      if (matchedDev && !store.assertRecordScope(matchedDev, actor)) {
+        return { status: 403, error: "Target device is outside your authorized scope." };
+      }
+    }
     const isNonComm = String(deploymentMode || "").trim().toLowerCase() === "non_commercial_hardware";
     const isPortable = !isNonComm && (Boolean(portable) || String(hardwareBinding || "").trim().toLowerCase() === "portable" || String(hardwareId || "").trim() === "*");
     const rawHw = String(hardwareId || matchedDev?.hardware_id || "").trim();
@@ -304,13 +369,17 @@ export function createLicensingService({ store, secrets }) {
     if (!isPortable && cleanHw.length < 16) {
       return { status: 400, error: "Valid hardware_id (>=16 hex chars) is mandatory for hardware-locked offline keys." };
     }
-    const effectivePlan = isNonComm ? "lifetime" : planCode;
+    const cleanPlan = isNonComm ? "lifetime" : String(planCode || "1y").trim().toLowerCase();
     const jti = crypto.randomUUID();
-    const isLife = effectivePlan === "lifetime";
+    const parsedDays = Number(durationDays);
+    const resolvedDays = Number.isFinite(parsedDays) && parsedDays > 0
+      ? Math.min(3650, Math.round(parsedDays))
+      : (PLAN_DEFAULT_DAYS[cleanPlan] || 365);
+    const isLife = cleanPlan === "lifetime";
     let expStr = LIFETIME_EXP;
     if (!isLife) {
       try {
-        const iso = resolveExpiryIso({ planCode: effectivePlan, durationDays, expiresAt });
+        const iso = resolveExpiryIso({ planCode: cleanPlan, durationDays: resolvedDays, expiresAt });
         expStr = iso.replace("T", " ").slice(0, 19);
       } catch (err) {
         return { status: 400, error: err.message };
@@ -320,11 +389,13 @@ export function createLicensingService({ store, secrets }) {
     const effBinding = isPortable ? "portable" : "hardware_locked";
     const effMode = isNonComm ? "non_commercial_hardware" : "commercial_vms";
     const mergedEnt = {
+      ...DEFAULT_ENTITLEMENTS,
       ...(entitlements || {}),
       deployment_mode: effMode,
       hardware_binding: effBinding,
       non_commercial: isNonComm,
     };
+    mergedEnt.vms_channels = normalizeVmsChannels(mergedEnt.vms_channels, 32);
 
     const token = signRs256Jwt(
       {
@@ -337,7 +408,7 @@ export function createLicensingService({ store, secrets }) {
         hardware_binding: effBinding,
         portable: isPortable,
         non_commercial: isNonComm,
-        plan_type: effectivePlan,
+        plan_type: cleanPlan,
         is_lifetime: isLife,
         channel_limit: Number(mergedEnt.vms_channels || 32),
         entitlements: mergedEnt,
@@ -349,10 +420,10 @@ export function createLicensingService({ store, secrets }) {
     const keyRec = {
       id: crypto.randomUUID(),
       jti,
-      org_id: orgId || matchedDev?.org_id || actor.org_id,
+      org_id: targetOrg,
       device_uid: normUid,
       hardware_id: cleanHw,
-      plan_code: effectivePlan,
+      plan_code: cleanPlan,
       deployment_mode: effMode,
       hardware_binding: effBinding,
       entitlements_json: mergedEnt,

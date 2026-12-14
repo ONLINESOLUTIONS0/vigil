@@ -130,6 +130,8 @@ export function createAccessControlService({ store, deviceFleet, isupGateway = n
     }
 
     store.markDirty("persons");
+    store.markDirty("person_credentials");
+    if (targetDevices.length > 0) store.markDirty("device_sync_queue");
     appendAuditEntry(store, { orgId: targetOrg, actorUserId: actor.id, actorEmail: actor.email, actorIp: ip, action: "person_create", targetRef: cleanEmp, outcome: "success" });
     return { status: 201, data: { ok: true, person, queuedSyncCount: store.state.device_sync_queue.filter((q) => q.org_id === targetOrg && q.status === "pending").length } };
   }
@@ -149,9 +151,12 @@ export function createAccessControlService({ store, deviceFleet, isupGateway = n
     }
     const dev = store.state.devices.find((d) => d.id === deviceId && store.assertRecordScope(d, actor));
     if (!dev) return { status: 404, error: "Controller/VDP device not found." };
+    if (orgId && orgId !== dev.org_id) {
+      return { status: 403, error: "Door organization must match the parent device organization." };
+    }
     const door = {
       id: crypto.randomUUID(),
-      org_id: orgId || dev.org_id,
+      org_id: dev.org_id,
       device_id: dev.id,
       door_index: Number(doorIndex || 1),
       door_name: String(doorName || `Door ${doorIndex}`),
@@ -208,13 +213,28 @@ export function createAccessControlService({ store, deviceFleet, isupGateway = n
     }
     const targetOrg = orgId || actor.org_id;
     if (!store.assertRecordScope({ org_id: targetOrg }, actor)) return { status: 403, error: "Forbidden." };
+    if (sourceDeviceId) {
+      const srcDev = store.state.devices.find((d) => d.id === sourceDeviceId);
+      if (!srcDev || srcDev.org_id !== targetOrg) {
+        return { status: 403, error: "Source device does not belong to target organization." };
+      }
+    }
+    const actionList = Array.isArray(actions) ? actions : [];
+    for (const act of actionList) {
+      if (act?.device_id) {
+        const tgtDev = store.state.devices.find((d) => d.id === act.device_id || d.device_uid === act.device_id);
+        if (!tgtDev || tgtDev.org_id !== targetOrg) {
+          return { status: 403, error: "Linkage action target device does not belong to target organization." };
+        }
+      }
+    }
     const rule = {
       id: crypto.randomUUID(),
       org_id: targetOrg,
       rule_name: String(ruleName || "Security Linkage"),
       source_device_id: sourceDeviceId,
       event_match_json: eventMatch || {},
-      actions_json: Array.isArray(actions) ? actions : [],
+      actions_json: actionList,
       enabled: true,
       created_at: new Date().toISOString(),
     };
@@ -237,7 +257,9 @@ export function createAccessControlService({ store, deviceFleet, isupGateway = n
 
       for (const act of rule.actions_json || []) {
         if (act.device_id && isupGateway) {
-          isupGateway.sendCommandToDevice(act.device_id, { command_type: act.type, payload: act, triggered_by: rule.id });
+          const tgtDev = store.state.devices.find((d) => d.id === act.device_id || d.device_uid === act.device_id);
+          if (!tgtDev || tgtDev.org_id !== orgId) continue;
+          isupGateway.sendCommandToDevice(tgtDev.device_uid || act.device_id, { command_type: act.type, payload: act, triggered_by: rule.id });
         }
         executed.push({ ruleId: rule.id, ruleName: rule.rule_name, action: act });
       }
@@ -281,6 +303,7 @@ export function createAccessControlService({ store, deviceFleet, isupGateway = n
         const nextRec = { org_id: door.org_id, zone_id: zone.id, person_id: person.id, last_direction: direction, last_door_id: door.id, updated_at: occurredAt };
         if (stateIdx >= 0) store.state.anti_passback_states[stateIdx] = nextRec;
         else store.state.anti_passback_states.push(nextRec);
+        store.markDirty("anti_passback_states");
       } else if (zone.zone_mode === "route" && Array.isArray(rules.sequence) && rules.sequence.includes(door.id)) {
         const expectedIdx = prevState ? (prevState.route_step + 1) % rules.sequence.length : 0;
         if (rules.sequence[expectedIdx] !== door.id) {
@@ -289,6 +312,7 @@ export function createAccessControlService({ store, deviceFleet, isupGateway = n
         const nextRec = { org_id: door.org_id, zone_id: zone.id, person_id: person.id, route_step: expectedIdx, last_door_id: door.id, updated_at: occurredAt };
         if (stateIdx >= 0) store.state.anti_passback_states[stateIdx] = nextRec;
         else store.state.anti_passback_states.push(nextRec);
+        store.markDirty("anti_passback_states");
       }
     }
 
@@ -317,8 +341,9 @@ export function createAccessControlService({ store, deviceFleet, isupGateway = n
     function recordAndReturn(outcome, reason) {
       const dev = store.state.devices.find((d) => d.id === (deviceId || door.device_id));
       const cat = dev?.device_category === "attendance_terminal" ? "attendance" : "access";
+      const maxId = store.state.acs_attendance_events.reduce((m, x) => Math.max(m, Number(x.id) || 0), 0);
       const ev = {
-        id: store.state.acs_attendance_events.length + 1,
+        id: maxId + 1,
         org_id: door.org_id,
         device_id: door.device_id,
         door_id: door.id,
