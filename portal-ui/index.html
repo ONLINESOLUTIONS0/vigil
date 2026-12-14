@@ -2,7 +2,10 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b111b" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
   <title>Vigil Portal — Unified Control Plane</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
@@ -37,37 +40,100 @@
   </div>
 
   <div id="appShell" class="app-layout hidden">
-    <aside class="sidebar">
-      <div class="brand-row">
-        <span class="brand-badge">V</span>
-        <div>
-          <strong>Vigil Portal</strong>
-          <div id="sidebarOrgLabel" class="muted small">Platform Root</div>
+    <div id="sidebarBackdrop" class="sidebar-backdrop hidden" aria-hidden="true"></div>
+
+    <aside id="sidebarNav" class="sidebar" aria-label="Primary navigation">
+      <div class="sidebar-header">
+        <div class="brand-row">
+          <span class="brand-badge">V</span>
+          <div>
+            <strong>Vigil Portal</strong>
+            <div id="sidebarOrgLabel" class="muted small">Platform Root</div>
+          </div>
         </div>
+        <button type="button" id="sidebarCloseBtn" class="icon-btn mobile-only" aria-label="Close navigation menu">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <path d="M18 6L6 18M6 6l12 12" />
+          </svg>
+        </button>
       </div>
+
       <nav class="nav-list" id="navMenu">
-        <button class="nav-btn active" data-tab="overview">Overview &amp; Health</button>
-        <button class="nav-btn" data-tab="fleet">Devices &amp; P2P Onboarding</button>
-        <button class="nav-btn" data-tab="acs">Access Control &amp; Doors</button>
-        <button class="nav-btn" data-tab="attendance">Persons &amp; Attendance</button>
-        <button class="nav-btn" data-tab="vdp">VDP Intercom &amp; Events</button>
-        <button class="nav-btn" data-tab="licensing">Licensing &amp; OTA</button>
-        <button class="nav-btn" data-tab="security">OpenAPI &amp; Audit Ledger</button>
+        <button type="button" class="nav-btn active" data-tab="overview">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="3" width="7" height="7" rx="1" />
+            <rect x="14" y="3" width="7" height="7" rx="1" />
+            <rect x="3" y="14" width="7" height="7" rx="1" />
+            <rect x="14" y="14" width="7" height="7" rx="1" />
+          </svg>
+          <span>Overview &amp; Health</span>
+        </button>
+        <button type="button" class="nav-btn" data-tab="fleet">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="2" y="4" width="20" height="6" rx="1.5" />
+            <rect x="2" y="14" width="20" height="6" rx="1.5" />
+            <circle cx="6" cy="7" r="1" fill="currentColor" />
+            <circle cx="6" cy="17" r="1" fill="currentColor" />
+          </svg>
+          <span>Devices &amp; P2P Onboarding</span>
+        </button>
+        <button type="button" class="nav-btn" data-tab="acs">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="4" y="11" width="16" height="10" rx="2" />
+            <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+          </svg>
+          <span>Access Control &amp; Doors</span>
+        </button>
+        <button type="button" class="nav-btn" data-tab="attendance">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+            <circle cx="9" cy="7" r="4" />
+            <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
+            <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+          </svg>
+          <span>Persons &amp; Attendance</span>
+        </button>
+        <button type="button" class="nav-btn" data-tab="vdp">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.362 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.338 1.85.573 2.81.7A2 2 0 0 1 22 16.92z" />
+          </svg>
+          <span>VDP Intercom &amp; Events</span>
+        </button>
+        <button type="button" class="nav-btn" data-tab="licensing">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4" />
+          </svg>
+          <span>Licensing &amp; OTA</span>
+        </button>
+        <button type="button" class="nav-btn" data-tab="security">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+          </svg>
+          <span>OpenAPI &amp; Audit Ledger</span>
+        </button>
       </nav>
+
       <div class="sidebar-foot">
         <div id="curUserBadge" class="small muted"></div>
-        <button id="logoutBtn" class="btn secondary sm">Sign Out</button>
+        <button type="button" id="logoutBtn" class="btn secondary sm">Sign Out</button>
       </div>
     </aside>
 
     <main class="main-area">
       <header class="topbar">
-        <h2 id="tabTitle">Overview &amp; Health</h2>
+        <div class="topbar-head">
+          <button type="button" id="mobileMenuBtn" class="icon-btn mobile-only" aria-label="Open navigation menu" aria-controls="sidebarNav" aria-expanded="false">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+              <path d="M4 6h16M4 12h16M4 18h16" />
+            </svg>
+          </button>
+          <h2 id="tabTitle">Overview &amp; Health</h2>
+        </div>
         <div class="toolbar">
-          <label class="inline-label">Tenant Scope
+          <label class="inline-label"><span>Tenant Scope</span>
             <select id="orgScopeSelect"></select>
           </label>
-          <button id="refreshAllBtn" class="btn secondary sm">Refresh</button>
+          <button type="button" id="refreshAllBtn" class="btn secondary sm">Refresh</button>
         </div>
       </header>
 
@@ -146,8 +212,8 @@
           </form>
           <div class="card stack">
             <h3>Access Control Tools</h3>
-            <button id="flushSyncBtn" class="btn secondary">Flush Controller Sync Outbox</button>
-            <button id="forgiveApbBtn" class="btn secondary">Forgive All Anti-Passback States</button>
+            <button type="button" id="flushSyncBtn" class="btn secondary">Flush Controller Sync Outbox</button>
+            <button type="button" id="forgiveApbBtn" class="btn secondary">Forgive All Anti-Passback States</button>
             <div id="acsStatusText" class="small muted"></div>
           </div>
         </div>
@@ -224,7 +290,7 @@
           </form>
           <div class="card stack">
             <h3>Tamper-Evident Audit Chain Integrity</h3>
-            <button id="verifyAuditBtn" class="btn primary">Verify SHA-256 Audit Ledger</button>
+            <button type="button" id="verifyAuditBtn" class="btn primary">Verify SHA-256 Audit Ledger</button>
             <div id="auditVerifyResult" class="small muted"></div>
           </div>
         </div>
@@ -234,7 +300,51 @@
         </div>
       </section>
     </main>
+
+    <nav id="mobileBottomNav" class="mobile-bottom-nav" aria-label="Mobile quick navigation">
+      <button type="button" class="bottom-nav-btn active" data-tab="overview">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="3" y="3" width="7" height="7" rx="1" />
+          <rect x="14" y="3" width="7" height="7" rx="1" />
+          <rect x="3" y="14" width="7" height="7" rx="1" />
+          <rect x="14" y="14" width="7" height="7" rx="1" />
+        </svg>
+        <span>Overview</span>
+      </button>
+      <button type="button" class="bottom-nav-btn" data-tab="fleet">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="2" y="4" width="20" height="6" rx="1.5" />
+          <rect x="2" y="14" width="20" height="6" rx="1.5" />
+          <circle cx="6" cy="7" r="1" fill="currentColor" />
+          <circle cx="6" cy="17" r="1" fill="currentColor" />
+        </svg>
+        <span>Devices</span>
+      </button>
+      <button type="button" class="bottom-nav-btn" data-tab="acs">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="4" y="11" width="16" height="10" rx="2" />
+          <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+        </svg>
+        <span>Doors</span>
+      </button>
+      <button type="button" class="bottom-nav-btn" data-tab="vdp">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.362 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.338 1.85.573 2.81.7A2 2 0 0 1 22 16.92z" />
+        </svg>
+        <span>VDP</span>
+      </button>
+      <button type="button" class="bottom-nav-btn" data-action="open-menu">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+          <circle cx="12" cy="5" r="1.5" fill="currentColor" />
+          <circle cx="12" cy="12" r="1.5" fill="currentColor" />
+          <circle cx="12" cy="19" r="1.5" fill="currentColor" />
+        </svg>
+        <span>More</span>
+      </button>
+    </nav>
   </div>
+
+  <div id="toastBanner" class="toast hidden" role="status" aria-live="polite"></div>
 
   <script type="module" src="/app.js"></script>
 </body>
