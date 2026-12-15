@@ -487,6 +487,17 @@ test("Full E2E: HTTP/HTTPS + Auth + Legacy NVR + ISUP 5.0 TLS + STUN/WS P2P + VD
       assert.equal(vdOk.status, 200);
       assert.equal(vdOk.json.user.email, "mobadmin@acme.test");
 
+      const origAllowRelayE2e = process.env.VIGIL_ALLOW_MEDIA_RELAY;
+      delete process.env.VIGIL_ALLOW_MEDIA_RELAY;
+      const defaultBoot = await reqRaw(`${httpsBase}/api/nvr/mobile/p2p-bootstrap`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${mobTok}` },
+        body: { device_uid: "VGL-AUTO-01" },
+      });
+      assert.equal(defaultBoot.status, 200);
+      assert.equal(defaultBoot.json.media_relay_disabled, true, "relay must be opt-in (zero cloud bandwidth by default)");
+      process.env.VIGIL_ALLOW_MEDIA_RELAY = "1";
+
       const bootRes = await reqRaw(`${httpsBase}/api/nvr/mobile/p2p-bootstrap`, {
         method: "POST",
         headers: { Authorization: `Bearer ${mobTok}` },
@@ -512,7 +523,6 @@ test("Full E2E: HTTP/HTTPS + Auth + Legacy NVR + ISUP 5.0 TLS + STUN/WS P2P + VD
       assert.match(okScopedHls.text, /#EXTM3U/);
 
       // Opting out via VIGIL_ALLOW_MEDIA_RELAY=0 strictly enforces zero-cloud-BW mode
-      const origAllowRelayE2e = process.env.VIGIL_ALLOW_MEDIA_RELAY;
       process.env.VIGIL_ALLOW_MEDIA_RELAY = "0";
       try {
         const strictBoot = await reqRaw(`${httpsBase}/api/nvr/mobile/p2p-bootstrap`, {

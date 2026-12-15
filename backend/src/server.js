@@ -19,6 +19,7 @@ import { createMailerService } from "./modules/notifications/mailer-service.js";
 import { createNotificationMonitorService } from "./modules/notifications/monitor-service.js";
 import { createArtemisOpenApiGateway } from "./modules/openapi/artemis-gateway.js";
 import { createP2pService } from "./modules/p2p/p2p-service.js";
+import { createMeshBridge } from "./modules/p2p/mesh-bridge.js";
 import { appendAuditEntry, verifyAuditChain } from "./security/audit-chain.js";
 import { createCryptoVault } from "./security/crypto-vault.js";
 import { buildSecurityHeaders, createRateLimiter, getClientIp, isSameOriginRequest } from "./security/http-security.js";
@@ -208,6 +209,7 @@ export async function createVigilPortalApp({
   accessControl = createAccessControlService({ store, deviceFleet, isupGateway });
   const attendance = createAttendanceService({ store });
   p2p = createP2pService({ store, secrets, deviceFleet, stunPort });
+  const meshBridge = createMeshBridge();
   const vdpSip = createVdpSipGateway({
     store,
     onDoorUnlockRequest: (actor, doorId, meta, ip) => accessControl.remoteUnlockDoor(actor, doorId, meta, ip),
@@ -999,6 +1001,27 @@ export async function createVigilPortalApp({
         const r = deviceFleet.unbindDevice(body, null, ip);
         return sendJson(req, res, r.status, r.status === 200 ? r.data : { detail: r.error, error: r.error });
       }
+      if (req.method === "POST" && pathname === "/api/nvr/mesh-join") {
+        // NVR asks for a hidden mesh join key (direct-path transport only). Auth = registered device_uid + hardware_id.
+        const meshDev = store.state.devices.find((d) => d.device_uid === String(body.device_uid || "").trim().toUpperCase());
+        if (!meshDev) return sendJson(req, res, 404, { detail: "Unknown NVR" });
+        if (!meshDev.hardware_id || meshDev.hardware_id !== String(body.hardware_id || "").trim()) {
+          return sendJson(req, res, 403, { detail: "Hardware ID verification failed." });
+        }
+        if (!meshBridge.isEnabled()) return sendJson(req, res, 200, { ok: true, enabled: false });
+        const r = await meshBridge.requestNvrKey({
+          deviceUid: meshDev.device_uid,
+          hostname: String(body.hostname || ""),
+          vpnIp: String(body.vpn_ip || ""),
+          reportOnly: Boolean(body.report_only),
+        });
+        if (!r.ok) return sendJson(req, res, 502, { ok: false, enabled: true, detail: r.error });
+        if (body.vpn_ip && /^100\./.test(String(body.vpn_ip))) {
+          meshDev.vpn_ip = String(body.vpn_ip);
+          store.markDirty("devices");
+        }
+        return sendJson(req, res, 200, { ok: true, enabled: true, ...r.data });
+      }
       if (req.method === "POST" && pathname === "/api/nvr/heartbeat") {
         const r = deviceFleet.heartbeatNvrCompat(body);
         return sendJson(req, res, r.status, r.status === 200 ? r.data : { detail: r.error });
@@ -1372,6 +1395,17 @@ export async function createVigilPortalApp({
         const hostHdr = String(req.headers["x-forwarded-host"] || req.headers.host || process.env.VIGIL_PUBLIC_HOST || "vigil.absnet.in").split(",")[0].trim();
         const publicBaseUrl = `${proto}://${hostHdr}`;
         const r = p2p.bootstrapMobileP2p(actor, { deviceUid: body.device_uid, verificationCode: body.verification_code || "" }, ip, { publicBaseUrl });
+        if (r.status === 200 && r.data && meshBridge.isEnabled() && r.data.vpn_ip) {
+          // Hidden direct-path mesh: app uses it only when WireGuard finds a direct (non-DERP) path.
+          const mk = await meshBridge.requestMobileKey({ deviceUid: r.data.device_uid });
+          if (mk.ok && mk.data?.auth_key) {
+            r.data.mesh_control_url = String(mk.data.control_url || "");
+            r.data.mesh_auth_key = String(mk.data.auth_key);
+            r.data.mesh_ip = String(mk.data.mesh_ip || r.data.vpn_ip);
+            r.data.mesh_tenant = String(mk.data.tenant || "");
+            r.data.mesh_direct_only = true;
+          }
+        }
         return sendJson(req, res, r.status, r.data || { error: r.error, detail: r.error });
       }
       if (req.method === "POST" && pathname === "/api/nvr/mobile/p2p-punch") {

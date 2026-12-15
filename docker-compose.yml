@@ -60,6 +60,9 @@ services:
       MYSQL_USER: vigil_portal
       MYSQL_PASSWORD: "${MYSQL_PASSWORD}"
       VIGIL_TURN_SECRET: "${VIGIL_TURN_SECRET}"
+      VIGIL_ALLOW_MEDIA_RELAY: "${VIGIL_ALLOW_MEDIA_RELAY:-0}"
+      VIGIL_MESH_BRIDGE_URL: "${VIGIL_MESH_BRIDGE_URL:-https://vpn.absnet.in/portal}"
+      VIGIL_MESH_BRIDGE_SECRET: "${VIGIL_MESH_BRIDGE_SECRET:-}"
     ports:
       - "8443:8443"
       - "7660:7660"

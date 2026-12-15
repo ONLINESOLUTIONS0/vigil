@@ -138,7 +138,17 @@ test("Audit Hardening: blocks privilege escalation, cross-tenant offline key/lin
     });
     assert.equal(crossLink.status, 403);
 
-    // 6. Media relay fallback is enabled by default (traversal & non-GET still blocked), and VIGIL_ALLOW_MEDIA_RELAY=0 enforces strict zero-cloud-BW mode
+    // 6. Media relay is OFF by default (zero cloud bandwidth); VIGIL_ALLOW_MEDIA_RELAY=1 opts in (traversal & non-GET still blocked)
+    const origAllowRelay = process.env.VIGIL_ALLOW_MEDIA_RELAY;
+    delete process.env.VIGIL_ALLOW_MEDIA_RELAY;
+    const bootDefault = await reqRaw(`${base}/api/nvr/mobile/p2p-bootstrap`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${tokA}` },
+      body: { device_uid: "VGL-AUDIT-A" },
+    });
+    assert.equal(bootDefault.status, 200);
+    assert.equal(bootDefault.json.media_relay_disabled, true);
+    process.env.VIGIL_ALLOW_MEDIA_RELAY = "1";
     const bootA = await reqRaw(`${base}/api/nvr/mobile/p2p-bootstrap`, {
       method: "POST",
       headers: { Authorization: `Bearer ${tokA}` },
@@ -154,7 +164,6 @@ test("Audit Hardening: blocks privilege escalation, cross-tenant offline key/lin
     const postMedia = await reqRaw(`${base}${relayPrefixUrl}/api/cameras`, { method: "POST", body: {} });
     assert.equal(postMedia.status, 405);
 
-    const origAllowRelay = process.env.VIGIL_ALLOW_MEDIA_RELAY;
     process.env.VIGIL_ALLOW_MEDIA_RELAY = "0";
     try {
       const bootStrict = await reqRaw(`${base}/api/nvr/mobile/p2p-bootstrap`, {
