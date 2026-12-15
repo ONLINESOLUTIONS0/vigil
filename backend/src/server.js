@@ -564,8 +564,8 @@ export async function createVigilPortalApp({
         return sendJson(req, res, r.status, r.data || { error: r.error });
       }
 
-      // Enforce strict zero-cloud-media-bandwidth unless explicitly overridden on server
-      const isMediaRelayAllowed = () => process.env.VIGIL_ALLOW_MEDIA_RELAY === "1";
+      // Allow Vigil media relay fallback by default when direct UDP P2P is blocked; set VIGIL_ALLOW_MEDIA_RELAY=0 to enforce strict zero-cloud-BW mode
+      const isMediaRelayAllowed = () => process.env.VIGIL_ALLOW_MEDIA_RELAY !== "0";
       const isMediaStreamingSubpath = (subPath = "") => {
         let decoded;
         try {
