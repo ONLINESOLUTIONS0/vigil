@@ -1039,35 +1039,236 @@
         </div>
         <button type="button" id="inspectorCloseBtn" class="btn secondary sm">Close</button>
       </div>
-      <div class="row-gap">
-        <a id="inspectorOpenConsoleBtn" href="#" target="_blank" rel="noopener" class="btn primary sm hidden">Open NVR Console</a>
-        <a id="inspectorRenewBtn" href="/activate" target="_blank" rel="noopener" class="btn secondary sm">Upgrade / Renew License</a>
-        <button type="button" id="inspectorSyncBtn" class="btn secondary sm">Sync License</button>
-        <button type="button" id="inspectorBackupBtn" class="btn secondary sm">Backup Config</button>
-        <button type="button" id="inspectorPushOtaBtn" class="btn secondary sm">Push OTA Update</button>
-        <button type="button" id="inspectorRebootBtn" class="btn danger sm">Reboot Device</button>
+      <div class="subtab-bar" role="tablist" aria-label="Device inspector tabs">
+        <button type="button" class="subtab-btn active" data-inspector-tab="overview">Overview</button>
+        <button type="button" class="subtab-btn" data-inspector-tab="settings">⚙ Settings</button>
+        <button type="button" class="subtab-btn" data-inspector-tab="licensing">🔑 Licensing</button>
       </div>
-      <div id="inspectorMeta" class="inspector-grid"></div>
-      <div class="subcard row-gap" style="justify-content:space-between;">
-        <label class="inline-label small" style="flex:1;">Assign Site / Branch
-          <select id="inspectorSiteSelect"></select>
-        </label>
-        <button type="button" id="inspectorAssignSiteBtn" class="btn secondary sm">Assign Site</button>
-      </div>
-      <div id="inspectorCamerasWrap" class="hidden">
-        <div class="small muted">Connected Cameras / Channels (Telemetry Snapshot)</div>
-        <div id="inspectorCameras" class="cam-chips"></div>
-      </div>
-      <div class="stack">
-        <div>
-          <div class="small muted" style="margin-bottom:4px;">Recent Remote Commands &amp; Config Backups</div>
-          <div id="inspectorCmdsTable" class="table-wrap"></div>
+
+      <div id="inspectorPaneOverview" class="stack">
+        <div class="row-gap">
+          <a id="inspectorOpenConsoleBtn" href="#" target="_blank" rel="noopener" class="btn primary sm hidden">Open NVR Console</a>
+          <a id="inspectorRenewBtn" href="/activate" target="_blank" rel="noopener" class="btn secondary sm">Upgrade / Renew License</a>
+          <button type="button" id="inspectorSyncBtn" class="btn secondary sm">Sync License</button>
+          <button type="button" id="inspectorBackupBtn" class="btn secondary sm">Backup Config</button>
+          <button type="button" id="inspectorPushOtaBtn" class="btn secondary sm">Push OTA Update</button>
+          <button type="button" id="inspectorRebootBtn" class="btn danger sm">Reboot Device</button>
         </div>
-        <div>
-          <div class="small muted" style="margin-bottom:4px;">Recent Device Alerts</div>
-          <div id="inspectorAlertsTable" class="table-wrap"></div>
+        <div id="inspectorMeta" class="inspector-grid"></div>
+        <div class="subcard row-gap" style="justify-content:space-between;">
+          <label class="inline-label small" style="flex:1;">Assign Site / Branch
+            <select id="inspectorSiteSelect"></select>
+          </label>
+          <button type="button" id="inspectorAssignSiteBtn" class="btn secondary sm">Assign Site</button>
+        </div>
+        <div id="inspectorCamerasWrap" class="hidden">
+          <div class="small muted">Connected Cameras / Channels (Telemetry Snapshot)</div>
+          <div id="inspectorCameras" class="cam-chips"></div>
+        </div>
+        <div class="stack">
+          <div>
+            <div class="small muted" style="margin-bottom:4px;">Recent Remote Commands &amp; Config Backups</div>
+            <div id="inspectorCmdsTable" class="table-wrap"></div>
+          </div>
+          <div>
+            <div class="small muted" style="margin-bottom:4px;">Recent Device Alerts</div>
+            <div id="inspectorAlertsTable" class="table-wrap"></div>
+          </div>
         </div>
       </div>
+
+      <div id="inspectorPaneSettings" class="stack hidden">
+        <div class="subcard row-gap" style="justify-content:space-between;align-items:center;">
+          <span id="rsSyncBadge" class="small muted">Loading NVR settings snapshot...</span>
+          <div class="row-gap">
+            <button type="button" id="rsRefreshBtn" class="btn secondary sm">Refresh Snapshot</button>
+            <button type="button" id="rsSavePushBtn" class="btn primary sm">Save &amp; Push to NVR</button>
+          </div>
+        </div>
+
+        <div class="subcard stack">
+          <strong>System &amp; Branding</strong>
+          <div class="grid-2">
+            <label>Device / Brand Name <input id="rsSysDevName" type="text" placeholder="ABSNet NVR" /></label>
+            <label>Device No <input id="rsSysDevNo" type="number" min="1" /></label>
+            <label>Video Standard
+              <select id="rsSysVideoStd">
+                <option value="PAL">PAL</option>
+                <option value="NTSC">NTSC</option>
+              </select>
+            </label>
+            <label>Timezone <input id="rsSysTz" type="text" placeholder="(UTC+05:30) Chennai, Kolkata, Mumbai, New Delhi" /></label>
+            <label>NTP Server <input id="rsSysNtpSrv" type="text" placeholder="pool.ntp.org" /></label>
+          </div>
+          <div class="row-gap">
+            <label class="check-row"><input id="rsSysNtpEn" type="checkbox" /> Enable NTP Sync</label>
+            <label class="check-row"><input id="rsSysAutoUpdate" type="checkbox" /> Auto Update</label>
+            <label class="check-row"><input id="rsSysAirGap" type="checkbox" /> Air-Gap Mode (blocks cloud commands!)</label>
+          </div>
+        </div>
+
+        <div class="subcard stack">
+          <strong>Network &amp; Ports</strong>
+          <div class="row-gap">
+            <label class="check-row"><input id="rsNetDhcp" type="checkbox" /> Use DHCP</label>
+          </div>
+          <div class="grid-2">
+            <label>Static Host IP <input id="rsNetHostIp" type="text" placeholder="192.168.1.50" /></label>
+            <label>Subnet Mask <input id="rsNetMask" type="text" placeholder="255.255.255.0" /></label>
+            <label>Gateway <input id="rsNetGw" type="text" placeholder="192.168.1.1" /></label>
+            <label>Primary DNS <input id="rsNetDns1" type="text" placeholder="8.8.8.8" /></label>
+            <label>RTSP Transport
+              <select id="rsNetRtspTx">
+                <option value="tcp">TCP</option>
+                <option value="udp">UDP</option>
+                <option value="auto">Auto</option>
+              </select>
+            </label>
+            <label>HTTP Port <input id="rsNetHttpPort" type="number" min="1" max="65535" /></label>
+            <label>HTTPS Port <input id="rsNetHttpsPort" type="number" min="1" max="65535" /></label>
+            <label>RTSP Port <input id="rsNetRtspPort" type="number" min="1" max="65535" /></label>
+            <label>HLS Port <input id="rsNetHlsPort" type="number" min="1" max="65535" /></label>
+            <label>WebRTC Port <input id="rsNetWebrtcPort" type="number" min="1" max="65535" /></label>
+          </div>
+        </div>
+
+        <div class="subcard stack">
+          <strong>Security &amp; Remote Admin Password</strong>
+          <div class="grid-2">
+            <label>Max Failed Attempts <input id="rsSecMaxFail" type="number" min="1" max="50" /></label>
+            <label>Session Timeout (min) <input id="rsSecTimeout" type="number" min="5" max="1440" /></label>
+          </div>
+          <div class="row-gap">
+            <label class="check-row"><input id="rsSecLockout" type="checkbox" /> Login Lockout</label>
+            <label class="check-row"><input id="rsSecTokenAuth" type="checkbox" /> Stream Token Auth</label>
+            <label class="check-row"><input id="rsSecEnforceHttps" type="checkbox" /> Enforce HTTPS</label>
+            <label class="check-row"><input id="rsSecVpnOnly" type="checkbox" /> VPN-Only Access</label>
+            <label class="check-row"><input id="rsSecSelfReg" type="checkbox" /> Allow Self-Register</label>
+            <label class="check-row"><input id="rsSecSsh" type="checkbox" /> SSH Enabled</label>
+          </div>
+          <div class="row-gap" style="align-items:flex-end;">
+            <label style="flex:1;">New Local Admin Password (min 12 chars)
+              <input id="rsAdminNewPwd" type="password" minlength="12" placeholder="Leave blank unless resetting admin password" autocomplete="new-password" />
+            </label>
+            <button type="button" id="rsResetAdminPwdBtn" class="btn danger sm">Reset Admin Password</button>
+          </div>
+        </div>
+
+        <div class="subcard stack">
+          <strong>Email / SMTP Alerts</strong>
+          <div class="row-gap">
+            <label class="check-row"><input id="rsMailEn" type="checkbox" /> Enable SMTP Email</label>
+            <label class="check-row"><input id="rsMailAttach" type="checkbox" /> Attach Snapshot Image</label>
+          </div>
+          <div class="grid-2">
+            <label>SMTP Host <input id="rsMailHost" type="text" placeholder="smtp.gmail.com" /></label>
+            <label>SMTP Port <input id="rsMailPort" type="number" min="1" max="65535" placeholder="587" /></label>
+            <label>Encryption
+              <select id="rsMailEnc">
+                <option value="STARTTLS">STARTTLS</option>
+                <option value="SSL/TLS">SSL/TLS</option>
+                <option value="TLS">TLS</option>
+                <option value="None">None</option>
+              </select>
+            </label>
+            <label>Sender Email <input id="rsMailSender" type="email" placeholder="noreply@company.com" /></label>
+            <label>SMTP Username <input id="rsMailUser" type="text" placeholder="smtp@company.com" /></label>
+            <label>SMTP Password / App Password (blank = keep existing) <input id="rsMailPass" type="password" autocomplete="new-password" placeholder="••••••••" /></label>
+            <label>Receiver 1 (Admin Recovery) <input id="rsMailRecv1" type="email" placeholder="admin@company.com" /></label>
+            <label>Receiver 2 <input id="rsMailRecv2" type="email" placeholder="alerts@company.com" /></label>
+          </div>
+        </div>
+
+        <div class="subcard stack">
+          <strong>Telegram Bot Alerts</strong>
+          <label class="check-row"><input id="rsTgEn" type="checkbox" /> Enable Telegram Alerts</label>
+          <div class="grid-2">
+            <label>Bot Token (blank = keep existing) <input id="rsTgToken" type="password" autocomplete="new-password" placeholder="••••••••" /></label>
+            <label>Chat IDs (comma-separated) <input id="rsTgChats" type="text" placeholder="-100123456789" /></label>
+          </div>
+        </div>
+
+        <div class="subcard stack">
+          <strong>Inbound Dial-In Ports</strong>
+          <div class="grid-2">
+            <label>Dahua Auto-Register Port <input id="rsInbDahua" type="number" min="1" max="65535" /></label>
+            <label>Matrix SAMAS Port <input id="rsInbMatrix" type="number" min="1" max="65535" /></label>
+            <label>Hikvision ISUP Port <input id="rsInbIsup" type="number" min="1" max="65535" /></label>
+            <label>Uniview Port <input id="rsInbUniview" type="number" min="1" max="65535" /></label>
+            <label>TVT Auto-Report Port <input id="rsInbTvt" type="number" min="1" max="65535" /></label>
+          </div>
+          <div class="row-gap">
+            <label class="check-row"><input id="rsInbAutoDisc" type="checkbox" /> Auto-Discover Dial-In</label>
+            <label class="check-row"><input id="rsInbAutoAdd" type="checkbox" /> Auto-Add Discovered</label>
+          </div>
+        </div>
+
+        <div class="subcard stack">
+          <strong>Recording &amp; AI</strong>
+          <div class="grid-2">
+            <label>Retention Days <input id="rsRecDays" type="number" min="1" max="3650" /></label>
+            <label>Record Quota % <input id="rsRecQuota" type="number" min="10" max="100" /></label>
+          </div>
+          <div class="row-gap">
+            <label class="check-row"><input id="rsRecEn" type="checkbox" /> Recording Enabled</label>
+            <label class="check-row"><input id="rsRecOverwrite" type="checkbox" /> Loop Overwrite</label>
+            <label class="check-row"><input id="rsFaceEn" type="checkbox" /> Face Recognition</label>
+            <label class="check-row"><input id="rsAnprEn" type="checkbox" /> ANPR / LPR</label>
+            <label class="check-row"><input id="rsEvtMotion" type="checkbox" /> Motion Detection</label>
+          </div>
+        </div>
+
+        <div class="subcard stack">
+          <strong>Advanced Raw JSON Patch</strong>
+          <textarea id="rsRawJson" rows="6" placeholder='{"recording":{"segmentMinutes":10}}' style="font-family:Consolas,monospace;font-size:12px;"></textarea>
+          <div class="row-gap" style="justify-content:flex-end;">
+            <button type="button" id="rsApplyRawJsonBtn" class="btn secondary sm">Push Raw JSON Patch</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="inspectorPaneLicensing" class="stack hidden">
+        <div id="inspLicSummary" class="inspector-grid"></div>
+        <div class="subcard stack">
+          <strong>Update Device License (Live WSS Push)</strong>
+          <div class="grid-2">
+            <label>Plan Code
+              <select id="inspLicPlan">
+                <option value="trial">Trial (7d)</option>
+                <option value="ivms_onetime">One-Time (iVMS)</option>
+                <option value="1m">1 Month (1m)</option>
+                <option value="3m">3 Months (3m)</option>
+                <option value="6m">6 Months (6m)</option>
+                <option value="1y">1 Year (1y)</option>
+                <option value="lifetime">Lifetime</option>
+                <option value="custom">Custom</option>
+              </select>
+            </label>
+            <label>VMS Channels <input id="inspLicChannels" type="number" min="1" value="32" /></label>
+            <label>Duration (Days) <input id="inspLicDays" type="number" min="1" value="365" /></label>
+            <label>Or Exact Expiry Date (Optional) <input id="inspLicExpiresAt" type="date" /></label>
+            <label>Edition / Lock Mode
+              <select id="inspLicMode">
+                <option value="commercial_vms">Commercial VMS (Floating / Portable)</option>
+                <option value="non_commercial_hardware">Non-Commercial NVR (Hardware Locked Lifetime)</option>
+              </select>
+            </label>
+            <label>License Status
+              <select id="inspLicStatus">
+                <option value="active">active</option>
+                <option value="expired">expired</option>
+                <option value="suspended">suspended</option>
+                <option value="revoked">revoked</option>
+              </select>
+            </label>
+          </div>
+          <label class="check-row"><input id="inspLicExtend" type="checkbox" checked /> Extend from existing active expiry</label>
+          <div class="row-gap" style="justify-content:flex-end;">
+            <button type="button" id="inspLicSaveBtn" class="btn primary sm">Apply &amp; Push License</button>
+          </div>
+        </div>
+      </div>
+
       <div id="inspectorMsg" class="small muted"></div>
     </div>
   </div>
@@ -1532,6 +1733,6 @@
 
   <div id="toastBanner" class="toast hidden" role="status" aria-live="polite"></div>
 
-  <script type="module" src="/app.js?v=20261215a"></script>
+  <script type="module" src="/app.js?v=20261221a"></script>
 </body>
 </html>

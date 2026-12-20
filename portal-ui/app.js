@@ -200,8 +200,334 @@ function closeModal() {
 
 function closeInspector() {
   state.inspectedDeviceUid = "";
+  state.inspectorTab = "overview";
   $("deviceInspectorCard")?.classList.add("hidden");
   document.body.classList.remove("modal-locked");
+}
+
+function switchInspectorTab(tab = "overview") {
+  const safeTab = ["overview", "settings", "licensing"].includes(tab) ? tab : "overview";
+  state.inspectorTab = safeTab;
+  document.querySelectorAll("[data-inspector-tab]").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.inspectorTab === safeTab);
+  });
+  $("inspectorPaneOverview")?.classList.toggle("hidden", safeTab !== "overview");
+  $("inspectorPaneSettings")?.classList.toggle("hidden", safeTab !== "settings");
+  $("inspectorPaneLicensing")?.classList.toggle("hidden", safeTab !== "licensing");
+  if (safeTab === "settings" && state.inspectedDeviceUid) {
+    loadInspectorSettings(state.inspectedDeviceUid);
+  }
+}
+
+function setVal(id, v) {
+  const el = $(id);
+  if (el) el.value = v === undefined || v === null ? "" : String(v);
+}
+
+function setChk(id, v) {
+  const el = $(id);
+  if (el) el.checked = Boolean(v);
+}
+
+function numOrUndef(id) {
+  const raw = String($(id)?.value ?? "").trim();
+  if (!raw) return undefined;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : undefined;
+}
+
+function populateInspectorSettings(s = {}, meta = {}) {
+  const sys = s.system || {};
+  const net = s.network || {};
+  const mail = net.email || {};
+  const tg = net.telegram || {};
+  const sec = s.security || {};
+  const inb = s.inboundDialIn || {};
+  const rec = s.recording || {};
+  const face = s.faceRecognition || {};
+  const anpr = s.vehicleAnpr || {};
+  const evt = s.events || {};
+
+  const badge = $("rsSyncBadge");
+  if (badge) {
+    const parts = [];
+    parts.push(meta.updatedAt ? `Snapshot: ${String(meta.updatedAt).replace("T", " ").slice(0, 19)}` : "No settings snapshot received from NVR yet");
+    if (meta.pending) parts.push("· Update queued (pending NVR sync)");
+    badge.textContent = parts.join(" ");
+  }
+
+  setVal("rsSysDevName", sys.deviceName || sys.branding?.brandName || "");
+  setVal("rsSysDevNo", sys.deviceNo ?? "");
+  setVal("rsSysVideoStd", sys.videoStandard || "PAL");
+  setVal("rsSysTz", sys.timezone || "");
+  setVal("rsSysNtpSrv", sys.ntpServer || "");
+  setChk("rsSysNtpEn", sys.ntpEnabled);
+  setChk("rsSysAutoUpdate", sys.autoUpdate);
+  setChk("rsSysAirGap", sys.airGapMode);
+
+  setChk("rsNetDhcp", net.dhcp);
+  setVal("rsNetHostIp", net.hostIp || "");
+  setVal("rsNetMask", net.subnetMask || "");
+  setVal("rsNetGw", net.gateway || "");
+  setVal("rsNetDns1", net.dnsPrimary || "");
+  setVal("rsNetRtspTx", net.rtspTransport || "tcp");
+  setVal("rsNetHttpPort", sys.port ?? "");
+  setVal("rsNetHttpsPort", net.httpsPort ?? "");
+  setVal("rsNetRtspPort", net.rtspPort ?? "");
+  setVal("rsNetHlsPort", net.hlsPort ?? "");
+  setVal("rsNetWebrtcPort", net.webrtcPort ?? "");
+
+  setVal("rsSecMaxFail", sec.maxFailedAttempts ?? "");
+  setVal("rsSecTimeout", sec.sessionTimeoutMin ?? "");
+  setChk("rsSecLockout", sec.loginLockout);
+  setChk("rsSecTokenAuth", sec.streamTokenAuth);
+  setChk("rsSecEnforceHttps", sec.enforceHttps);
+  setChk("rsSecVpnOnly", sec.vpnOnlyAccess);
+  setChk("rsSecSelfReg", sec.allowSelfRegister);
+  setChk("rsSecSsh", sec.sshEnabled);
+  setVal("rsAdminNewPwd", "");
+
+  setChk("rsMailEn", mail.enabled);
+  setChk("rsMailAttach", mail.attachImage !== false);
+  setVal("rsMailHost", mail.smtpServer || "");
+  setVal("rsMailPort", mail.smtpPort ?? "");
+  setVal("rsMailEnc", mail.encryption || "STARTTLS");
+  setVal("rsMailSender", mail.sender || "");
+  setVal("rsMailUser", mail.username || "");
+  setVal("rsMailPass", "");
+  setVal("rsMailRecv1", mail.receiver1 || "");
+  setVal("rsMailRecv2", mail.receiver2 || "");
+
+  setChk("rsTgEn", tg.enabled);
+  setVal("rsTgToken", "");
+  setVal("rsTgChats", tg.chatIds || "");
+
+  setVal("rsInbDahua", inb.dahuaPort ?? "");
+  setVal("rsInbMatrix", inb.matrixPort ?? "");
+  setVal("rsInbIsup", inb.isupPort ?? "");
+  setVal("rsInbUniview", inb.univiewPort ?? "");
+  setVal("rsInbTvt", inb.tvtPort ?? "");
+  setChk("rsInbAutoDisc", inb.autoDiscover);
+  setChk("rsInbAutoAdd", inb.autoAddDiscovered);
+
+  setVal("rsRecDays", rec.retentionDays ?? "");
+  setVal("rsRecQuota", rec.recordQuotaPct ?? "");
+  setChk("rsRecEn", rec.enabled);
+  setChk("rsRecOverwrite", rec.overwrite);
+  setChk("rsFaceEn", face.enabled);
+  setChk("rsAnprEn", anpr.enabled);
+  setChk("rsEvtMotion", evt.motionEnabled);
+}
+
+function populateInspectorLicensing(dev, lic = null) {
+  const sum = $("inspLicSummary");
+  if (sum) {
+    sum.textContent = "";
+    const status = lic?.effective_status || dev.license_status || "-";
+    const plan = lic?.plan_code || dev.license_plan || "1y";
+    const channels = Number(lic?.entitlements_json?.vms_channels || dev.channel_limit || 32);
+    const exp = formatExpiryDate(lic?.expires_at || dev.license_expires_at, plan === "lifetime");
+    const mode = lic?.deployment_mode || dev.deployment_mode || "commercial_vms";
+    for (const [k, v] of [
+      ["Status", status],
+      ["Plan", formatPlanLabel(plan)],
+      ["Channel Limit", `${channels} CH`],
+      ["Expiry", exp],
+      ["Edition", mode === "non_commercial_hardware" ? "Hardware Locked" : "Commercial VMS (Floating)"],
+    ]) {
+      const cell = document.createElement("div");
+      cell.className = "inspector-cell";
+      const lbl = document.createElement("div");
+      lbl.className = "small muted";
+      lbl.textContent = k;
+      const val = document.createElement("strong");
+      val.textContent = String(v);
+      cell.append(lbl, val);
+      sum.appendChild(cell);
+    }
+  }
+  const planCode = lic?.plan_code || dev.license_plan || "1y";
+  setVal("inspLicPlan", planCode);
+  setVal("inspLicChannels", Number(lic?.entitlements_json?.vms_channels || dev.channel_limit || 32));
+  setVal("inspLicDays", computeRemainingDays(lic?.expires_at || dev.license_expires_at, planCode));
+  setVal("inspLicExpiresAt", "");
+  setVal("inspLicMode", lic?.deployment_mode || dev.deployment_mode || "commercial_vms");
+  setVal("inspLicStatus", lic?.status || dev.license_status || "active");
+  setChk("inspLicExtend", true);
+}
+
+async function loadInspectorSettings(deviceUid) {
+  if (!deviceUid) return;
+  const badge = $("rsSyncBadge");
+  if (badge) badge.textContent = `Loading settings for ${deviceUid}...`;
+  try {
+    const res = await api(`/api/v1/devices/${encodeURIComponent(deviceUid)}/settings`);
+    if (state.inspectedDeviceUid !== deviceUid) return;
+    populateInspectorSettings(res.settings || {}, {
+      updatedAt: res.settings_updated_at,
+      pending: Boolean(res.pending_settings_update),
+    });
+  } catch (err) {
+    if (badge) badge.textContent = `Settings error: ${err.message}`;
+  }
+}
+
+function buildInspectorSettingsPatch() {
+  const emailObj = {
+    enabled: Boolean($("rsMailEn")?.checked),
+    attachImage: Boolean($("rsMailAttach")?.checked),
+    smtpServer: String($("rsMailHost")?.value || "").trim(),
+    ...(numOrUndef("rsMailPort") !== undefined ? { smtpPort: numOrUndef("rsMailPort") } : {}),
+    encryption: $("rsMailEnc")?.value || "STARTTLS",
+    sender: String($("rsMailSender")?.value || "").trim(),
+    username: String($("rsMailUser")?.value || "").trim(),
+    receiver1: String($("rsMailRecv1")?.value || "").trim(),
+    receiver2: String($("rsMailRecv2")?.value || "").trim(),
+  };
+  const mailPass = String($("rsMailPass")?.value || "");
+  if (mailPass) emailObj.password = mailPass;
+
+  const tgObj = {
+    enabled: Boolean($("rsTgEn")?.checked),
+    chatIds: String($("rsTgChats")?.value || "").trim(),
+  };
+  const tgTok = String($("rsTgToken")?.value || "");
+  if (tgTok) tgObj.botToken = tgTok;
+
+  const patch = {
+    system: {
+      ...(String($("rsSysDevName")?.value || "").trim() ? { deviceName: String($("rsSysDevName").value).trim() } : {}),
+      ...(numOrUndef("rsSysDevNo") !== undefined ? { deviceNo: numOrUndef("rsSysDevNo") } : {}),
+      videoStandard: $("rsSysVideoStd")?.value || "PAL",
+      timezone: String($("rsSysTz")?.value || "").trim(),
+      ntpServer: String($("rsSysNtpSrv")?.value || "").trim(),
+      ntpEnabled: Boolean($("rsSysNtpEn")?.checked),
+      autoUpdate: Boolean($("rsSysAutoUpdate")?.checked),
+      airGapMode: Boolean($("rsSysAirGap")?.checked),
+      ...(numOrUndef("rsNetHttpPort") !== undefined ? { port: numOrUndef("rsNetHttpPort") } : {}),
+    },
+    network: {
+      dhcp: Boolean($("rsNetDhcp")?.checked),
+      hostIp: String($("rsNetHostIp")?.value || "").trim(),
+      subnetMask: String($("rsNetMask")?.value || "").trim(),
+      gateway: String($("rsNetGw")?.value || "").trim(),
+      dnsPrimary: String($("rsNetDns1")?.value || "").trim(),
+      rtspTransport: $("rsNetRtspTx")?.value || "tcp",
+      ...(numOrUndef("rsNetHttpsPort") !== undefined ? { httpsPort: numOrUndef("rsNetHttpsPort") } : {}),
+      ...(numOrUndef("rsNetRtspPort") !== undefined ? { rtspPort: numOrUndef("rsNetRtspPort") } : {}),
+      ...(numOrUndef("rsNetHlsPort") !== undefined ? { hlsPort: numOrUndef("rsNetHlsPort") } : {}),
+      ...(numOrUndef("rsNetWebrtcPort") !== undefined ? { webrtcPort: numOrUndef("rsNetWebrtcPort") } : {}),
+      email: emailObj,
+      telegram: tgObj,
+    },
+    security: {
+      ...(numOrUndef("rsSecMaxFail") !== undefined ? { maxFailedAttempts: numOrUndef("rsSecMaxFail") } : {}),
+      ...(numOrUndef("rsSecTimeout") !== undefined ? { sessionTimeoutMin: numOrUndef("rsSecTimeout") } : {}),
+      loginLockout: Boolean($("rsSecLockout")?.checked),
+      streamTokenAuth: Boolean($("rsSecTokenAuth")?.checked),
+      enforceHttps: Boolean($("rsSecEnforceHttps")?.checked),
+      vpnOnlyAccess: Boolean($("rsSecVpnOnly")?.checked),
+      allowSelfRegister: Boolean($("rsSecSelfReg")?.checked),
+      sshEnabled: Boolean($("rsSecSsh")?.checked),
+    },
+    inboundDialIn: {
+      ...(numOrUndef("rsInbDahua") !== undefined ? { dahuaPort: numOrUndef("rsInbDahua") } : {}),
+      ...(numOrUndef("rsInbMatrix") !== undefined ? { matrixPort: numOrUndef("rsInbMatrix") } : {}),
+      ...(numOrUndef("rsInbIsup") !== undefined ? { isupPort: numOrUndef("rsInbIsup") } : {}),
+      ...(numOrUndef("rsInbUniview") !== undefined ? { univiewPort: numOrUndef("rsInbUniview") } : {}),
+      ...(numOrUndef("rsInbTvt") !== undefined ? { tvtPort: numOrUndef("rsInbTvt") } : {}),
+      autoDiscover: Boolean($("rsInbAutoDisc")?.checked),
+      autoAddDiscovered: Boolean($("rsInbAutoAdd")?.checked),
+    },
+    recording: {
+      ...(numOrUndef("rsRecDays") !== undefined ? { retentionDays: numOrUndef("rsRecDays") } : {}),
+      ...(numOrUndef("rsRecQuota") !== undefined ? { recordQuotaPct: numOrUndef("rsRecQuota") } : {}),
+      enabled: Boolean($("rsRecEn")?.checked),
+      overwrite: Boolean($("rsRecOverwrite")?.checked),
+    },
+    faceRecognition: { enabled: Boolean($("rsFaceEn")?.checked) },
+    vehicleAnpr: { enabled: Boolean($("rsAnprEn")?.checked) },
+    events: { motionEnabled: Boolean($("rsEvtMotion")?.checked) },
+  };
+  return patch;
+}
+
+async function saveInspectorSettings() {
+  const uid = state.inspectedDeviceUid;
+  if (!uid) return;
+  const msgEl = $("inspectorMsg");
+  if (msgEl) msgEl.textContent = `Queuing settings update for ${uid}...`;
+  try {
+    const res = await api(`/api/v1/devices/${encodeURIComponent(uid)}/settings`, {
+      method: "PUT",
+      body: { settings: buildInspectorSettingsPatch() },
+    });
+    setVal("rsMailPass", "");
+    setVal("rsTgToken", "");
+    if (msgEl) msgEl.textContent = res.message || `Settings update queued for ${uid}.`;
+    showToast(`Settings queued for ${uid}`, "ok");
+    await loadInspectorSettings(uid);
+  } catch (err) {
+    if (msgEl) msgEl.textContent = `Settings save error: ${err.message}`;
+    showToast(err.message, "error");
+  }
+}
+
+async function applyInspectorRawJson() {
+  const uid = state.inspectedDeviceUid;
+  if (!uid) return;
+  const msgEl = $("inspectorMsg");
+  let parsed;
+  try {
+    parsed = JSON.parse(String($("rsRawJson")?.value || ""));
+  } catch {
+    if (msgEl) msgEl.textContent = "Invalid JSON in Advanced Raw JSON Patch.";
+    return;
+  }
+  try {
+    const res = await api(`/api/v1/devices/${encodeURIComponent(uid)}/settings`, {
+      method: "PUT",
+      body: { settings: parsed },
+    });
+    if (msgEl) msgEl.textContent = res.message || `Raw JSON patch queued for ${uid}.`;
+    showToast(`Raw settings patch queued for ${uid}`, "ok");
+    await loadInspectorSettings(uid);
+  } catch (err) {
+    if (msgEl) msgEl.textContent = `Raw JSON error: ${err.message}`;
+    showToast(err.message, "error");
+  }
+}
+
+async function saveInspectorLicense() {
+  const uid = state.inspectedDeviceUid;
+  if (!uid) return;
+  const msgEl = $("inspectorMsg");
+  const mode = $("inspLicMode")?.value || "commercial_vms";
+  const channels = Number($("inspLicChannels")?.value || 32);
+  if (msgEl) msgEl.textContent = `Updating license for ${uid}...`;
+  try {
+    const res = await api("/api/v1/licenses/grant", {
+      method: "POST",
+      body: {
+        deviceUid: uid,
+        planCode: $("inspLicPlan")?.value || "1y",
+        deploymentMode: mode,
+        hardwareBinding: mode === "non_commercial_hardware" ? "hardware_locked" : "portable",
+        durationDays: Number($("inspLicDays")?.value || 365),
+        expiresAt: $("inspLicExpiresAt")?.value || "",
+        status: $("inspLicStatus")?.value || "active",
+        extendFromExisting: Boolean($("inspLicExtend")?.checked),
+        entitlements: { vms_channels: channels, acs_doors: 4, vdp_stations: 2, attendance_terminals: 2 },
+      },
+    });
+    const pushedTxt = res.pushed_to_nvr ? " (pushed live via WSS)" : " (will sync on next heartbeat)";
+    if (msgEl) msgEl.textContent = `License updated: ${res.license?.status}, ${channels} CH${pushedTxt}.`;
+    showToast(`License updated for ${uid}`, "ok");
+    await refreshAll();
+  } catch (err) {
+    if (msgEl) msgEl.textContent = `License error: ${err.message}`;
+    showToast(err.message, "error");
+  }
 }
 
 function switchSubTab(group, subtab) {
@@ -475,12 +801,13 @@ function matchesDeviceFilter(d, filter) {
   return d.device_category === filter;
 }
 
-async function openDeviceInspector(dev) {
+async function openDeviceInspector(dev, initialTab = "overview", { preserveForm = false } = {}) {
   if (!dev) return;
   state.inspectedDeviceUid = dev.device_uid;
   const card = $("deviceInspectorCard");
   card.classList.remove("hidden");
   document.body.classList.add("modal-locked");
+  if (!preserveForm) switchInspectorTab(initialTab);
 
   let details = null;
   try {
@@ -574,7 +901,10 @@ async function openDeviceInspector(dev) {
     );
   }
 
-  $("inspectorMsg").textContent = "";
+  if (!preserveForm) {
+    populateInspectorLicensing(dev, details?.license || null);
+    $("inspectorMsg").textContent = "";
+  }
 }
 
 async function sendDeviceCmd(deviceUid, commandType) {
@@ -619,8 +949,24 @@ function renderUnifiedFleetTable() {
       ctrlBtn.type = "button";
       ctrlBtn.className = "btn primary sm";
       ctrlBtn.textContent = "Control";
-      ctrlBtn.addEventListener("click", () => openDeviceInspector(d));
+      ctrlBtn.addEventListener("click", () => openDeviceInspector(d, "overview"));
       wrap.appendChild(ctrlBtn);
+
+      if (d.device_category === "nvr") {
+        const setBtn = document.createElement("button");
+        setBtn.type = "button";
+        setBtn.className = "btn secondary sm";
+        setBtn.textContent = "⚙ Settings";
+        setBtn.addEventListener("click", () => openDeviceInspector(d, "settings"));
+        wrap.appendChild(setBtn);
+
+        const licBtn = document.createElement("button");
+        licBtn.type = "button";
+        licBtn.className = "btn secondary sm";
+        licBtn.textContent = "License";
+        licBtn.addEventListener("click", () => openDeviceInspector(d, "licensing"));
+        wrap.appendChild(licBtn);
+      }
 
       if (d.claim_status !== "unclaimed") {
         const unbindBtn = document.createElement("button");
@@ -744,6 +1090,23 @@ function renderNvrsSection() {
       ],
     })),
     (d) => {
+      const wrap = document.createElement("div");
+      wrap.className = "row-gap";
+
+      const setBtn = document.createElement("button");
+      setBtn.type = "button";
+      setBtn.className = "btn secondary sm";
+      setBtn.textContent = "⚙ Settings";
+      setBtn.addEventListener("click", () => openDeviceInspector(d, "settings"));
+      wrap.appendChild(setBtn);
+
+      const licBtn = document.createElement("button");
+      licBtn.type = "button";
+      licBtn.className = "btn secondary sm";
+      licBtn.textContent = "License";
+      licBtn.addEventListener("click", () => openDeviceInspector(d, "licensing"));
+      wrap.appendChild(licBtn);
+
       if (d.claim_status === "unclaimed") {
         const b = document.createElement("button");
         b.type = "button";
@@ -758,7 +1121,8 @@ function renderNvrsSection() {
           openModal("modalBindNvr", `Bind NVR · ${d.device_uid}`);
           codeInput?.focus();
         });
-        return b;
+        wrap.appendChild(b);
+        return wrap;
       }
       const b = document.createElement("button");
       b.type = "button";
@@ -773,7 +1137,8 @@ function renderNvrsSection() {
           showToast(err.message, "error");
         }
       });
-      return b;
+      wrap.appendChild(b);
+      return wrap;
     },
     "No NVRs match the current filter."
   );
@@ -1022,7 +1387,7 @@ async function refreshAll() {
     renderUnifiedFleetTable();
     if (state.inspectedDeviceUid) {
       const updatedDev = state.devices.find((d) => d.device_uid === state.inspectedDeviceUid);
-      if (updatedDev) openDeviceInspector(updatedDev);
+      if (updatedDev) openDeviceInspector(updatedDev, state.inspectorTab || "overview", { preserveForm: true });
     }
 
     const populateDeviceSelect = (el, blankLabel = "") => {
@@ -1849,6 +2214,35 @@ $("inspectorAssignSiteBtn")?.addEventListener("click", async () => {
 });
 
 $("inspectorCloseBtn")?.addEventListener("click", closeInspector);
+document.querySelectorAll("[data-inspector-tab]").forEach((btn) => {
+  btn.addEventListener("click", () => switchInspectorTab(btn.dataset.inspectorTab));
+});
+$("rsRefreshBtn")?.addEventListener("click", () => state.inspectedDeviceUid && loadInspectorSettings(state.inspectedDeviceUid));
+$("rsSavePushBtn")?.addEventListener("click", saveInspectorSettings);
+$("rsApplyRawJsonBtn")?.addEventListener("click", applyInspectorRawJson);
+$("rsResetAdminPwdBtn")?.addEventListener("click", async () => {
+  const uid = state.inspectedDeviceUid;
+  const newPassword = String($("rsAdminNewPwd")?.value || "");
+  if (!uid) return;
+  if (newPassword.length < 12) {
+    if ($("inspectorMsg")) $("inspectorMsg").textContent = "Admin password must be at least 12 characters.";
+    return;
+  }
+  if (!confirm(`Reset local admin password on ${uid}?`)) return;
+  try {
+    const res = await api("/api/v1/devices/command", {
+      method: "POST",
+      body: { deviceUid: uid, commandType: "reset_admin_password", payload: { username: "admin", newPassword } },
+    });
+    setVal("rsAdminNewPwd", "");
+    if ($("inspectorMsg")) $("inspectorMsg").textContent = `Password reset command queued (${res.command?.id?.slice(0, 8)}).`;
+    showToast(`Password reset queued for ${uid}`, "ok");
+  } catch (err) {
+    if ($("inspectorMsg")) $("inspectorMsg").textContent = err.message;
+    showToast(err.message, "error");
+  }
+});
+$("inspLicSaveBtn")?.addEventListener("click", saveInspectorLicense);
 $("inspectorSyncBtn")?.addEventListener("click", () => state.inspectedDeviceUid && sendDeviceCmd(state.inspectedDeviceUid, "sync_license"));
 $("inspectorBackupBtn")?.addEventListener("click", () => state.inspectedDeviceUid && sendDeviceCmd(state.inspectedDeviceUid, "backup_now"));
 $("inspectorPushOtaBtn")?.addEventListener("click", async () => {

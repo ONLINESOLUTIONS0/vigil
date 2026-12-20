@@ -77,7 +77,11 @@ export async function sendRawSmtpMail({
     throw new Error("SMTP host, fromEmail, and recipient email are required.");
   }
   const numPort = Number(port || 587);
-  const mode = String(secure || (numPort === 465 ? "tls" : "starttls")).toLowerCase();
+  const rawMode = String(secure || (numPort === 465 ? "tls" : "starttls")).toLowerCase();
+  const mode = rawMode === "tls" && numPort !== 465 ? "starttls" : rawMode;
+  const effectivePass = /(^|\.)(gmail|googlemail)\.com$/i.test(cleanHost)
+    ? String(pass || "").replace(/\s+/g, "")
+    : String(pass || "");
 
   let sock = await new Promise((resolve, reject) => {
     const s = mode === "tls"
@@ -102,11 +106,11 @@ export async function sendRawSmtpMail({
       await sendSmtpCmd(sock, `EHLO ${ehloHost}`, 250);
     }
 
-    if (user && pass) {
+    if (user && effectivePass) {
       const resp = await sendSmtpCmd(sock, "AUTH LOGIN", [334, 235]);
       if (resp.code === 334) {
         await sendSmtpCmd(sock, Buffer.from(String(user), "utf8").toString("base64"), 334);
-        await sendSmtpCmd(sock, Buffer.from(String(pass), "utf8").toString("base64"), 235);
+        await sendSmtpCmd(sock, Buffer.from(effectivePass, "utf8").toString("base64"), 235);
       }
     }
 

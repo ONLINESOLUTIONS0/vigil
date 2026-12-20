@@ -22,7 +22,35 @@ const CATEGORY_LABELS = {
   attendance_terminal: "Attendance Terminal",
 };
 
-export function createDeviceFleetService({ store, licensing, secrets = null, onDeviceEvent = null }) {
+const SECRET_KEY_RE = /(password|secret|passkey|privatekey|apikey|webhooktoken|bottoken|smtp_pass|authkey|token)/i;
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const RESET_COOLDOWN_MS = 60_000;
+const RESET_WINDOW_MS = 3600_000;
+const RESET_OTP_TTL_MS = 10 * 60_000;
+const RESET_MAX_ATTEMPTS = 5;
+
+function isPlainObject(val) {
+  return Boolean(val) && typeof val === "object" && !Array.isArray(val);
+}
+
+function scrubSettingsSecrets(val) {
+  if (Array.isArray(val)) return val.map(scrubSettingsSecrets);
+  if (!isPlainObject(val)) return val;
+  const out = {};
+  for (const [k, v] of Object.entries(val)) {
+    if (SECRET_KEY_RE.test(k)) {
+      out[k] = v ? "********" : "";
+    } else if (k === "imageDataUrl" && typeof v === "string" && v.length > 2000) {
+      out[k] = "[omitted-in-cloud-sync]";
+    } else {
+      out[k] = scrubSettingsSecrets(v);
+    }
+  }
+  return out;
+}
+
+export function createDeviceFleetService({ store, licensing, secrets = null, mailer = null, onDeviceEvent = null }) {
+  const resetReqLog = new Map();
   const normalizeUid = (raw) => String(raw || "").trim().toUpperCase();
   const getPlatformOrg = () => store.state.organizations.find((o) => o.org_type === "platform") || store.state.organizations[0];
 
@@ -365,10 +393,32 @@ export function createDeviceFleetService({ store, licensing, secrets = null, onD
     if (!["super_admin", "partner_admin", "org_owner", "operator"].includes(actor.role)) {
       return { status: 403, error: "Insufficient permissions to control devices." };
     }
-    const ALLOWED_CMDS = new Set(["sync_license", "backup_now", "reboot", "pull_update"]);
+    const ALLOWED_CMDS = new Set([
+      "sync_license",
+      "backup_now",
+      "reboot",
+      "pull_update",
+      "update_settings",
+      "reset_admin_password",
+    ]);
     const cmdType = String(commandType || "").trim();
     if (!ALLOWED_CMDS.has(cmdType)) {
-      return { status: 400, error: "Unsupported device command. Allowed: sync_license, backup_now, reboot, pull_update." };
+      return { status: 400, error: "Unsupported device command. Allowed: sync_license, backup_now, reboot, pull_update, update_settings, reset_admin_password." };
+    }
+    let cleanPayload = isPlainObject(payload) ? payload : {};
+    if (cmdType === "update_settings") {
+      const inner = isPlainObject(cleanPayload.settings) ? cleanPayload.settings : cleanPayload;
+      if (!isPlainObject(inner) || Object.keys(inner).length === 0) {
+        return { status: 400, error: "Valid non-empty settings object is required for update_settings." };
+      }
+      cleanPayload = { settings: inner };
+    } else if (cmdType === "reset_admin_password") {
+      const newPwd = String(cleanPayload.newPassword || "");
+      if (newPwd.length < 12) {
+        return { status: 400, error: "Remote admin password must be at least 12 characters." };
+      }
+      const uname = String(cleanPayload.username || "admin").trim().slice(0, 64) || "admin";
+      cleanPayload = { username: uname, newPassword: newPwd };
     }
     const uid = normalizeUid(deviceUid);
     const dev = store.state.devices.find(
@@ -380,7 +430,7 @@ export function createDeviceFleetService({ store, licensing, secrets = null, onD
       org_id: dev.org_id,
       device_id: dev.id,
       command_type: cmdType,
-      payload_json: payload && typeof payload === "object" ? payload : {},
+      payload_json: cleanPayload,
       status: "pending",
       result: "",
       created_at: new Date().toISOString(),
@@ -403,6 +453,257 @@ export function createDeviceFleetService({ store, licensing, secrets = null, onD
       device_uid: dev.device_uid,
     });
     return { status: 201, data: { ok: true, command: cmd } };
+  }
+
+  function getDeviceSettings(actor, idOrUid, { isUplinkFn = null } = {}) {
+    if (!["super_admin", "partner_admin", "org_owner", "operator"].includes(actor.role)) {
+      return { status: 403, error: "Insufficient permissions to view device settings." };
+    }
+    const clean = String(idOrUid || "").trim();
+    const norm = clean.toUpperCase();
+    const dev = store.state.devices.find(
+      (d) => (d.id === clean || d.device_uid === norm) && store.assertRecordScope(d, actor)
+    );
+    if (!dev) return { status: 404, error: "Device not found in authorized scope." };
+    const lastSettings = isPlainObject(dev.telemetry_json?.last_settings)
+      ? scrubSettingsSecrets(dev.telemetry_json.last_settings)
+      : {};
+    const pendingUpdate = store.state.device_commands.some(
+      (c) => c.device_id === dev.id && c.command_type === "update_settings" && (c.status === "pending" || c.status === "dispatched")
+    );
+    return {
+      status: 200,
+      data: {
+        ok: true,
+        device: sanitizeDevice(dev, { isUplinkFn }),
+        settings: lastSettings,
+        settings_updated_at: dev.telemetry_json?.settings_updated_at || null,
+        pending_settings_update: pendingUpdate,
+      },
+    };
+  }
+
+  function updateDeviceSettings(actor, idOrUid, settingsPatch, ip = "") {
+    if (!["super_admin", "partner_admin", "org_owner", "operator"].includes(actor.role)) {
+      return { status: 403, error: "Insufficient permissions to update device settings." };
+    }
+    const clean = String(idOrUid || "").trim();
+    const norm = clean.toUpperCase();
+    const dev = store.state.devices.find(
+      (d) => (d.id === clean || d.device_uid === norm) && store.assertRecordScope(d, actor)
+    );
+    if (!dev) return { status: 404, error: "Device not found in authorized scope." };
+    const patch = isPlainObject(settingsPatch?.settings) ? settingsPatch.settings : settingsPatch;
+    if (!isPlainObject(patch) || Object.keys(patch).length === 0) {
+      return { status: 400, error: "Valid non-empty settings object is required." };
+    }
+    const cmdRes = dispatchDeviceCommand(actor, {
+      deviceId: dev.id,
+      commandType: "update_settings",
+      payload: { settings: patch },
+    }, ip);
+    if (cmdRes.status !== 201) return cmdRes;
+    return {
+      status: 200,
+      data: {
+        ok: true,
+        command: cmdRes.data.command,
+        pending_settings_update: true,
+        message: `Settings update queued for ${dev.device_uid}. It will apply on next heartbeat/command poll.`,
+      },
+    };
+  }
+
+  function verifyDeviceIdentityForReset(body) {
+    const devUid = normalizeUid(body?.device_uid);
+    const hwId = String(body?.hardware_id || "").trim();
+    const vCode = String(body?.verification_code || body?.verify_code || "").trim();
+    if (!devUid || !hwId) {
+      return { status: 400, error: "device_uid and hardware_id are required." };
+    }
+    const dev = store.state.devices.find((d) => d.device_uid === devUid);
+    if (!dev) return { status: 404, error: "Device not registered on Vigil Portal." };
+    if (!dev.hardware_id || !timingSafeEqualStr(dev.hardware_id, hwId)) {
+      return { status: 403, error: "Hardware ID verification failed." };
+    }
+    const expectedClaimHash = dev.telemetry_json?.claim_code_hash || dev.stream_enc_hash || "";
+    if (expectedClaimHash) {
+      if (!vCode || !timingSafeEqualStr(sha256Hex(vCode), expectedClaimHash)) {
+        return { status: 403, error: "Verification code mismatch." };
+      }
+    }
+    return { ok: true, dev };
+  }
+
+  function pruneAndCheckResetRate(key, maxCount, windowMs, nowMs) {
+    const prev = (resetReqLog.get(key) || []).filter((ts) => nowMs - ts < windowMs);
+    if (prev.length >= maxCount) {
+      resetReqLog.set(key, prev);
+      return false;
+    }
+    prev.push(nowMs);
+    resetReqLog.set(key, prev);
+    return true;
+  }
+
+  async function requestDevicePasswordResetOtp(body, ip = "") {
+    const authDev = verifyDeviceIdentityForReset(body);
+    if (!authDev.ok) return { status: authDev.status, error: authDev.error };
+    const { dev } = authDev;
+    const username = String(body?.username || "admin").trim().toLowerCase().slice(0, 64) || "admin";
+    const reqEmail = String(body?.recovery_email || "").trim().toLowerCase();
+    if (!mailer?.isConfigured?.()) {
+      return { status: 503, error: "Portal email service (SMTP) is not configured." };
+    }
+
+    const nowMs = Date.now();
+    const devUserKey = `du:${dev.device_uid}:${username}`;
+    const ipKey = `ip:${ip || "unknown"}`;
+
+    const recentDu = (resetReqLog.get(devUserKey) || []).filter((ts) => nowMs - ts < RESET_WINDOW_MS);
+    const lastDu = recentDu[recentDu.length - 1] || 0;
+    if (lastDu && nowMs - lastDu < RESET_COOLDOWN_MS) {
+      const waitSec = Math.ceil((RESET_COOLDOWN_MS - (nowMs - lastDu)) / 1000);
+      return { status: 429, error: `Please wait ${waitSec}s before requesting another reset code.` };
+    }
+    if (!pruneAndCheckResetRate(devUserKey, 5, RESET_WINDOW_MS, nowMs)) {
+      return { status: 429, error: "Hourly password reset limit reached for this device account." };
+    }
+    if (!pruneAndCheckResetRate(ipKey, 15, RESET_WINDOW_MS, nowMs)) {
+      return { status: 429, error: "Too many password reset requests from this IP. Try later." };
+    }
+
+    const portalUsers = store.state.portal_users || [];
+    const claimerId = dev.telemetry_json?.claimed_by_user_id || "";
+    const claimerEmail = String(dev.telemetry_json?.claimed_by_email || "").trim().toLowerCase();
+    const ownerUser = (claimerId ? portalUsers.find((u) => u.id === claimerId && u.status === "active") : null)
+      || (claimerEmail ? portalUsers.find((u) => String(u.email || "").toLowerCase() === claimerEmail && u.status === "active") : null)
+      || portalUsers.find((u) => u.org_id === dev.org_id && u.role === "org_owner" && u.status === "active")
+      || null;
+
+    let toEmail = "";
+    const ownerEmail = String(ownerUser?.email || claimerEmail || dev.telemetry_json?.billing_customer_email || dev.telemetry_json?.customer_email || "").trim().toLowerCase();
+    if (reqEmail && EMAIL_RE.test(reqEmail)) {
+      const allowedOrgUser = portalUsers.some(
+        (u) => u.org_id === dev.org_id && u.status === "active" && String(u.email || "").toLowerCase() === reqEmail
+      );
+      const allowedKnownEmail = [
+        ownerEmail,
+        String(dev.telemetry_json?.billing_customer_email || "").trim().toLowerCase(),
+        String(dev.telemetry_json?.customer_email || "").trim().toLowerCase(),
+      ].filter(Boolean).includes(reqEmail);
+      if (allowedOrgUser || allowedKnownEmail) {
+        toEmail = reqEmail;
+      }
+    }
+    if (!toEmail && ownerEmail && EMAIL_RE.test(ownerEmail)) {
+      toEmail = ownerEmail;
+    }
+    if (!toEmail) {
+      return { status: 400, error: "No authorized owner email is linked to this device." };
+    }
+
+    const otpCode = String(crypto.randomInt(100000, 1000000));
+    const challenge = {
+      id: crypto.randomUUID(),
+      purpose: "nvr_device_reset",
+      device_id: dev.id,
+      device_uid: dev.device_uid,
+      username,
+      email: toEmail,
+      user_id: ownerUser?.id || "",
+      otp_hash: sha256Hex(otpCode),
+      attempts: 0,
+      expires_at: new Date(nowMs + RESET_OTP_TTL_MS).toISOString(),
+    };
+    store.state.otp_challenges = (store.state.otp_challenges || []).filter(
+      (c) => !(c.purpose === "nvr_device_reset" && c.device_id === dev.id && c.username === username)
+    );
+    store.state.otp_challenges.push(challenge);
+    store.markDirty("otp_challenges");
+
+    try {
+      const sendRes = await mailer.sendOtpEmail(toEmail, otpCode, "reset");
+      if (!sendRes?.sent) {
+        store.state.otp_challenges = (store.state.otp_challenges || []).filter((c) => c.id !== challenge.id);
+        store.markDirty("otp_challenges");
+        return { status: 503, error: sendRes?.reason || "Portal email service could not send reset code." };
+      }
+    } catch (err) {
+      store.state.otp_challenges = (store.state.otp_challenges || []).filter((c) => c.id !== challenge.id);
+      store.markDirty("otp_challenges");
+      return { status: 502, error: `Failed to email reset code: ${err.message}` };
+    }
+
+    appendAuditEntry(store, {
+      orgId: dev.org_id,
+      actorUserId: ownerUser?.id || null,
+      actorEmail: toEmail,
+      actorIp: ip,
+      action: "nvr_device_reset_request",
+      targetRef: `${dev.device_uid}:${username}`,
+      outcome: "success",
+    });
+    return {
+      status: 200,
+      data: {
+        ok: true,
+        expiresInMin: Math.round(RESET_OTP_TTL_MS / 60_000),
+        cooldownSec: Math.round(RESET_COOLDOWN_MS / 1000),
+      },
+    };
+  }
+
+  function verifyDevicePasswordResetOtp(body, ip = "") {
+    const authDev = verifyDeviceIdentityForReset(body);
+    if (!authDev.ok) return { status: authDev.status, error: authDev.error };
+    const { dev } = authDev;
+    const username = String(body?.username || "admin").trim().toLowerCase().slice(0, 64) || "admin";
+    const code = String(body?.code || "").replace(/\s+/g, "");
+    if (!/^\d{6}$/.test(code)) {
+      return { status: 400, data: { ok: false, verified: false, reason: "invalid" } };
+    }
+
+    const list = store.state.otp_challenges || [];
+    const challenge = list.find(
+      (c) => c.purpose === "nvr_device_reset" && c.device_id === dev.id && c.username === username
+    );
+    if (!challenge) {
+      return { status: 400, data: { ok: false, verified: false, reason: "invalid" } };
+    }
+    if (Date.now() > Date.parse(challenge.expires_at)) {
+      store.state.otp_challenges = list.filter((c) => c.id !== challenge.id);
+      store.markDirty("otp_challenges");
+      return { status: 400, data: { ok: false, verified: false, reason: "expired" } };
+    }
+    if (Number(challenge.attempts || 0) >= RESET_MAX_ATTEMPTS) {
+      store.state.otp_challenges = list.filter((c) => c.id !== challenge.id);
+      store.markDirty("otp_challenges");
+      return { status: 400, data: { ok: false, verified: false, reason: "locked" } };
+    }
+    if (!timingSafeEqualStr(sha256Hex(code), challenge.otp_hash)) {
+      challenge.attempts = Number(challenge.attempts || 0) + 1;
+      if (challenge.attempts >= RESET_MAX_ATTEMPTS) {
+        store.state.otp_challenges = list.filter((c) => c.id !== challenge.id);
+        store.markDirty("otp_challenges");
+        return { status: 400, data: { ok: false, verified: false, reason: "locked" } };
+      }
+      store.markDirty("otp_challenges");
+      return { status: 400, data: { ok: false, verified: false, reason: "invalid" } };
+    }
+
+    store.state.otp_challenges = list.filter((c) => c.id !== challenge.id);
+    store.markDirty("otp_challenges");
+    appendAuditEntry(store, {
+      orgId: dev.org_id,
+      actorUserId: challenge.user_id || null,
+      actorEmail: challenge.email || "",
+      actorIp: ip,
+      action: "nvr_device_reset_verified",
+      targetRef: `${dev.device_uid}:${username}`,
+      outcome: "success",
+    });
+    return { status: 200, data: { ok: true, verified: true } };
   }
 
   function listLinkedDevicesForUser(user, { iam = null, isUplinkFn = null } = {}) {
@@ -970,6 +1271,12 @@ export function createDeviceFleetService({ store, licensing, secrets = null, onD
       ...(body.tls_fingerprint ? { tls_fingerprint: String(body.tls_fingerprint).slice(0, 128) } : {}),
       ...(Array.isArray(body.lan_ips) ? { lan_ips: body.lan_ips.map((x) => String(x || "").trim()).filter(Boolean).slice(0, 12) } : {}),
       ...(compactCams ? { cached_cameras: compactCams } : {}),
+      ...(isPlainObject(body.settings)
+        ? {
+            last_settings: scrubSettingsSecrets(body.settings),
+            settings_updated_at: new Date().toISOString(),
+          }
+        : {}),
     };
     const isClaimed = dev.telemetry_json?.claim_status !== "unclaimed";
     const lic = store.state.licenses.find((l) => l.device_id === dev.id && l.license_mode === "online_jwt") || null;
@@ -1380,6 +1687,10 @@ export function createDeviceFleetService({ store, licensing, secrets = null, onD
     createSite,
     assignDeviceSite,
     getDeviceDetails,
+    getDeviceSettings,
+    updateDeviceSettings,
+    requestDevicePasswordResetOtp,
+    verifyDevicePasswordResetOtp,
     dispatchDeviceCommand,
     listLinkedDevicesForUser,
     createResourceShare,

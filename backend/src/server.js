@@ -168,6 +168,7 @@ export async function createVigilPortalApp({
     store,
     licensing,
     secrets,
+    mailer,
     onDeviceEvent: (uid, ev) => p2p?.pushEventToNvr(uid, ev),
   });
   const billing = createBillingService({
@@ -1026,6 +1027,14 @@ export async function createVigilPortalApp({
         const r = deviceFleet.heartbeatNvrCompat(body);
         return sendJson(req, res, r.status, r.status === 200 ? r.data : { detail: r.error });
       }
+      if (req.method === "POST" && pathname === "/api/nvr/device/forgot-password") {
+        const r = await deviceFleet.requestDevicePasswordResetOtp(body, ip);
+        return sendJson(req, res, r.status, r.status === 200 ? r.data : { ok: false, error: r.error, detail: r.error });
+      }
+      if (req.method === "POST" && pathname === "/api/nvr/device/verify-reset-code") {
+        const r = deviceFleet.verifyDevicePasswordResetOtp(body, ip);
+        return sendJson(req, res, r.status, r.data || { ok: false, verified: false, error: r.error, detail: r.error });
+      }
       if (req.method === "POST" && pathname === "/api/nvr/sync-license") {
         const r = deviceFleet.syncNvrLicense(body);
         return sendJson(req, res, r.status, r.status === 200 ? r.data : { detail: r.error, error: r.error });
@@ -1308,6 +1317,16 @@ export async function createVigilPortalApp({
       if (req.method === "GET" && pathname.startsWith("/api/v1/devices/") && pathname.endsWith("/details")) {
         const idOrUid = decodeURIComponent(pathname.slice("/api/v1/devices/".length, -"/details".length));
         const r = deviceFleet.getDeviceDetails(actor, idOrUid, { isUplinkFn: p2p.isNvrUplinkConnected });
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+      if (req.method === "GET" && pathname.startsWith("/api/v1/devices/") && pathname.endsWith("/settings")) {
+        const idOrUid = decodeURIComponent(pathname.slice("/api/v1/devices/".length, -"/settings".length));
+        const r = deviceFleet.getDeviceSettings(actor, idOrUid, { isUplinkFn: p2p.isNvrUplinkConnected });
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+      if (req.method === "PUT" && pathname.startsWith("/api/v1/devices/") && pathname.endsWith("/settings")) {
+        const idOrUid = decodeURIComponent(pathname.slice("/api/v1/devices/".length, -"/settings".length));
+        const r = deviceFleet.updateDeviceSettings(actor, idOrUid, body, ip);
         return sendJson(req, res, r.status, r.data || { error: r.error });
       }
       if (req.method === "POST" && pathname === "/api/v1/devices/command") {
