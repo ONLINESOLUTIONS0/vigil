@@ -1046,13 +1046,22 @@
       </div>
 
       <div id="inspectorPaneOverview" class="stack">
-        <div class="row-gap">
-          <a id="inspectorOpenConsoleBtn" href="#" target="_blank" rel="noopener" class="btn primary sm hidden">Open NVR Console</a>
-          <a id="inspectorRenewBtn" href="/activate" target="_blank" rel="noopener" class="btn secondary sm">Upgrade / Renew License</a>
-          <button type="button" id="inspectorSyncBtn" class="btn secondary sm">Sync License</button>
-          <button type="button" id="inspectorBackupBtn" class="btn secondary sm">Backup Config</button>
-          <button type="button" id="inspectorPushOtaBtn" class="btn secondary sm">Push OTA Update</button>
-          <button type="button" id="inspectorRebootBtn" class="btn danger sm">Reboot Device</button>
+        <div class="subcard inspector-toolbar">
+          <div class="row-gap">
+            <a id="inspectorOpenConsoleBtn" href="#" target="_blank" rel="noopener" class="btn primary sm hidden">Open NVR Console</a>
+            <a id="inspectorRenewBtn" href="/activate" target="_blank" rel="noopener" class="btn secondary sm">Upgrade / Renew</a>
+            <button type="button" id="inspectorCopyUidBtn" class="btn secondary sm">Copy UID</button>
+            <button type="button" id="inspectorSyncBtn" class="btn secondary sm">Sync License</button>
+            <button type="button" id="inspectorBackupBtn" class="btn secondary sm">Backup Config</button>
+            <button type="button" id="inspectorUnbindBtn" class="btn secondary sm hidden">Unbind</button>
+            <button type="button" id="inspectorRebootBtn" class="btn danger sm">Reboot</button>
+          </div>
+          <div class="inspector-ota-row">
+            <label class="inline-label small" style="flex:1;min-width:200px;">OTA Package
+              <select id="inspectorOtaSelect"></select>
+            </label>
+            <button type="button" id="inspectorPushOtaBtn" class="btn primary sm">Push OTA Update</button>
+          </div>
         </div>
         <div id="inspectorMeta" class="inspector-grid"></div>
         <div class="subcard row-gap" style="justify-content:space-between;">

@@ -816,7 +816,10 @@ input:focus, select:focus, textarea:focus, button:focus-visible, a:focus-visible
   gap: 14px;
 }
 .inspector-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 10px; }
-.inspector-cell { background: #09111e; border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
+.inspector-cell { background: #09111e; border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; min-width: 0; }
+.inspector-cell strong { display: block; word-break: break-word; margin-top: 2px; font-size: 12.5px; }
+.inspector-toolbar { display: flex; flex-direction: column; gap: 10px; }
+.inspector-ota-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding-top: 8px; border-top: 1px solid var(--border-soft); }
 .cam-chips { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
 .cam-chip { background: #09111e; border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; font-size: 12px; }
 

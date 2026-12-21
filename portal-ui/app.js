@@ -524,6 +524,7 @@ async function saveInspectorLicense() {
     if (msgEl) msgEl.textContent = `License updated: ${res.license?.status}, ${channels} CH${pushedTxt}.`;
     showToast(`License updated for ${uid}`, "ok");
     await refreshAll();
+    await openDeviceInspector({ device_uid: uid }, "licensing", { preserveForm: false });
   } catch (err) {
     if (msgEl) msgEl.textContent = `License error: ${err.message}`;
     showToast(err.message, "error");
@@ -829,6 +830,33 @@ async function openDeviceInspector(dev, initialTab = "overview", { preserveForm 
   if (renewBtn) {
     renewBtn.href = `/activate?device_uid=${encodeURIComponent(dev.device_uid)}`;
   }
+  const unbindBtn = $("inspectorUnbindBtn");
+  if (unbindBtn) {
+    unbindBtn.classList.toggle("hidden", dev.claim_status === "unclaimed");
+  }
+  const inspOtaSel = $("inspectorOtaSelect");
+  const mainOtaSel = $("otaReleaseSelect");
+  if (inspOtaSel) {
+    const prevVal = inspOtaSel.value;
+    inspOtaSel.textContent = "";
+    const opts = mainOtaSel ? Array.from(mainOtaSel.options) : [];
+    if (opts.length) {
+      for (const o of opts) {
+        const clone = document.createElement("option");
+        clone.value = o.value;
+        clone.textContent = o.textContent;
+        inspOtaSel.appendChild(clone);
+      }
+      inspOtaSel.value = (prevVal && Array.from(inspOtaSel.options).some((o) => o.value === prevVal))
+        ? prevVal
+        : (mainOtaSel.value || inspOtaSel.options[0].value);
+    } else {
+      const empty = document.createElement("option");
+      empty.value = "";
+      empty.textContent = "No OTA package published yet";
+      inspOtaSel.appendChild(empty);
+    }
+  }
 
   const siteSel = $("inspectorSiteSelect");
   if (siteSel) {
@@ -846,19 +874,40 @@ async function openDeviceInspector(dev, initialTab = "overview", { preserveForm 
     }
   }
 
+  const fmtTs = (v) => (v ? String(v).replace("T", " ").slice(0, 19) : "-");
+  const ownerSummary = dev.claim_status === "unclaimed"
+    ? "Unclaimed"
+    : ([dev.owner_name, dev.owner_email].filter(Boolean).join(" · ") || "Bound");
+  const reportedParts = [];
+  if (dev.reported_owner_email) reportedParts.push(dev.reported_owner_email);
+  if (dev.reported_owner_phone) reportedParts.push(dev.reported_owner_phone);
+  const reportedSummary = reportedParts.length ? reportedParts.join(" · ") : "-";
+  const buildStr = `v${dev.firmware_version || "-"}${dev.nvr_commit ? ` (${dev.nvr_commit})` : ""}${dev.nvr_channel ? ` · ${dev.nvr_channel}` : ""}`;
+  const hwShort = dev.hardware_id ? `${String(dev.hardware_id).slice(0, 12)}…` : "-";
+  const otaStr = dev.ota_last_status
+    ? `${dev.ota_last_status}${dev.ota_last_result ? ` — ${String(dev.ota_last_result).slice(0, 48)}` : ""}`
+    : (dev.target_ota_release_id ? "Pinned (pending check-in)" : "-");
+
   const meta = $("inspectorMeta");
   meta.textContent = "";
   const items = [
-    ["Status", `${dev.online ? "Online" : "Offline"}${dev.relay_connected ? " · Relay" : ""}`],
-    ["Health (CPU / RAM / Disk)", `${dev.cpu_pct ?? "-"}% / ${dev.ram_pct ?? "-"}% / ${dev.disk_used_pct ?? "-"}%${dev.cpu_temp_c != null ? ` (${dev.cpu_temp_c}°C)` : ""}`],
-    ["LAN / VPN IP", `${dev.lan_ip || "-"} / ${dev.vpn_ip || "-"}`],
-    ["License", `${dev.license_status || "-"} (${dev.channel_limit || 32} CH)`],
-    ["Expiry", dev.license_expires_at ? dev.license_expires_at.slice(0, 10) : "-"],
-    ["Cameras / Firmware", `${dev.online_cameras || 0}/${dev.total_cameras || 0} · v${dev.firmware_version || "-"}`],
+    ["Status", `${dev.online ? "Online" : "Offline"}${dev.relay_connected ? " · WSS Relay" : ""}`, ""],
+    ["Last Heartbeat", fmtTs(dev.last_heartbeat_at), ""],
+    ["Claim / Verified Owner", ownerSummary, ""],
+    ["NVR Reported Email / Mobile", reportedSummary, Array.isArray(dev.reported_registered_emails) ? dev.reported_registered_emails.join(", ") : ""],
+    ["LAN / VPN IP", `${dev.lan_ip || "-"} / ${dev.vpn_ip || "-"}`, ""],
+    ["Health (CPU / RAM / Disk)", `${dev.cpu_pct ?? "-"}% / ${dev.ram_pct ?? "-"}% / ${dev.disk_used_pct ?? "-"}%${dev.cpu_temp_c != null ? ` (${dev.cpu_temp_c}°C)` : ""}`, ""],
+    ["Cameras", `${dev.online_cameras || 0} online / ${dev.total_cameras || dev.camera_count || 0} total`, ""],
+    ["Build / Commit / Channel", buildStr, ""],
+    ["License / Channels", `${dev.license_status || "-"} (${dev.channel_limit || 32} CH)`, ""],
+    ["Expiry", dev.license_expires_at ? dev.license_expires_at.slice(0, 10) : "-", ""],
+    ["Hardware ID", hwShort, dev.hardware_id || ""],
+    ["Last OTA Status", otaStr, dev.ota_last_result || ""],
   ];
-  for (const [k, v] of items) {
+  for (const [k, v, titleTxt] of items) {
     const cell = document.createElement("div");
     cell.className = "inspector-cell";
+    if (titleTxt) cell.title = titleTxt;
     const lbl = document.createElement("div");
     lbl.className = "small muted";
     lbl.textContent = k;
@@ -885,10 +934,10 @@ async function openDeviceInspector(dev, initialTab = "overview", { preserveForm 
 
   if ($("inspectorCmdsTable")) {
     const cmdRows = [
-      ...(details?.commands || []).map((c) => ({ raw: c, cells: ["Cmd", c.command_type, c.status, c.result || "-", String(c.created_at || "").slice(0, 16)] })),
-      ...(details?.backups || []).map((b) => ({ raw: b, cells: ["Backup", `#${b.id}`, `${b.size_bytes} B`, "Encrypted", String(b.created_at || "").slice(0, 16)] })),
+      ...(details?.commands || []).map((c) => ({ raw: c, cells: ["Cmd", c.command_type, c.status, c.result || "-", fmtTs(c.created_at)] })),
+      ...(details?.backups || []).map((b) => ({ raw: b, cells: ["Backup", `#${b.id}`, `${b.size_bytes} B`, "Encrypted", fmtTs(b.created_at)] })),
     ];
-    renderTable($("inspectorCmdsTable"), ["Type", "Action", "Status", "Detail", "Time"], cmdRows.slice(0, 12));
+    renderTable($("inspectorCmdsTable"), ["Type", "Action", "Status", "Detail", "Time"], cmdRows.slice(0, 12), null, "No commands or backups yet.");
   }
   if ($("inspectorAlertsTable")) {
     renderTable(
@@ -896,8 +945,10 @@ async function openDeviceInspector(dev, initialTab = "overview", { preserveForm 
       ["Category", "Outcome", "Mode", "Time"],
       (details?.alerts || []).slice(0, 10).map((a) => ({
         raw: a,
-        cells: [a.event_category || "alert", a.outcome || "-", a.verify_mode || "-", String(a.occurred_at || "").slice(0, 16)],
-      }))
+        cells: [a.event_category || "alert", a.outcome || "-", a.verify_mode || "-", fmtTs(a.occurred_at)],
+      })),
+      null,
+      "No recent alerts for this device."
     );
   }
 
@@ -1006,7 +1057,10 @@ function buildTextStack(primaryText, secondaryText = "") {
 
 function buildNvrUsersNode(dev) {
   if (dev.claim_status === "unclaimed") {
-    return buildTextStack("Unclaimed (No User)", "Ready to bind via Claim Form");
+    const sub = dev.reported_owner_email
+      ? `Reported: ${dev.reported_owner_email}${dev.reported_owner_phone ? ` · ${dev.reported_owner_phone}` : ""}`
+      : "Ready to bind via Claim Form";
+    return buildTextStack("Unclaimed", sub);
   }
   const connected = Array.isArray(dev.connected_users) ? dev.connected_users : [];
   const ownerPrimary = dev.owner_name || dev.owner_email || connected[0]?.full_name || connected[0]?.email || "-";
@@ -1069,34 +1123,42 @@ function renderNvrsSection() {
     if (mode === "unclaimed" && d.claim_status !== "unclaimed") return false;
     if (!q) return true;
     const userText = (d.connected_users || []).map((u) => `${u.full_name} ${u.email}`).join(" ");
-    const hay = `${d.device_uid} ${d.site_name || ""} ${d.org_name || ""} ${d.owner_name || ""} ${d.owner_email || ""} ${d.lan_ip || ""} ${d.vpn_ip || ""} ${userText}`.toLowerCase();
+    const hay = `${d.device_uid} ${d.site_name || ""} ${d.org_name || ""} ${d.owner_name || ""} ${d.owner_email || ""} ${d.reported_owner_email || ""} ${d.reported_owner_phone || ""} ${d.nvr_commit || ""} ${d.license_status || ""} ${d.lan_ip || ""} ${d.vpn_ip || ""} ${userText}`.toLowerCase();
     return hay.includes(q);
   });
 
   renderTable(
     $("nvrsTable"),
-    ["NVR UID", "Site / Name", "Type", "Owner / Connected Users", "Organization", "Connection", "Claim Status", "LAN IP / Cameras"],
+    ["NVR UID", "Site / Name", "Owner / Reported Email", "Connection", "License / Build", "LAN IP / Cameras"],
     filtered.map((d) => ({
       raw: d,
       cells: [
         d.device_uid,
-        d.site_name || d.device_uid,
-        d.category_label || "NVR / VMS",
+        buildTextStack(d.site_name || d.device_uid, d.org_name || "-"),
         buildNvrUsersNode(d),
-        d.org_name || "-",
-        formatConnectionStatus(d),
-        d.claim_status === "unclaimed" ? "Unclaimed (Ready)" : "Bound",
+        buildTextStack(formatConnectionStatus(d), d.claim_status === "unclaimed" ? "Unclaimed" : "Bound"),
+        buildTextStack(
+          `${d.license_status || "-"} (${d.channel_limit || 32} CH)`,
+          `v${d.firmware_version || "-"}${d.nvr_commit ? ` (${d.nvr_commit})` : ""}`
+        ),
         buildTextStack(d.lan_ip || d.vpn_ip || "-", `${d.camera_count || 0} cam (${d.online_cameras || 0} online)`),
       ],
     })),
     (d) => {
       const wrap = document.createElement("div");
-      wrap.className = "row-gap";
+      wrap.className = "action-group";
+
+      const ctrlBtn = document.createElement("button");
+      ctrlBtn.type = "button";
+      ctrlBtn.className = "btn primary sm";
+      ctrlBtn.textContent = "Details";
+      ctrlBtn.addEventListener("click", () => openDeviceInspector(d, "overview"));
+      wrap.appendChild(ctrlBtn);
 
       const setBtn = document.createElement("button");
       setBtn.type = "button";
       setBtn.className = "btn secondary sm";
-      setBtn.textContent = "⚙ Settings";
+      setBtn.textContent = "Settings";
       setBtn.addEventListener("click", () => openDeviceInspector(d, "settings"));
       wrap.appendChild(setBtn);
 
@@ -2245,20 +2307,52 @@ $("rsResetAdminPwdBtn")?.addEventListener("click", async () => {
 $("inspLicSaveBtn")?.addEventListener("click", saveInspectorLicense);
 $("inspectorSyncBtn")?.addEventListener("click", () => state.inspectedDeviceUid && sendDeviceCmd(state.inspectedDeviceUid, "sync_license"));
 $("inspectorBackupBtn")?.addEventListener("click", () => state.inspectedDeviceUid && sendDeviceCmd(state.inspectedDeviceUid, "backup_now"));
+$("inspectorCopyUidBtn")?.addEventListener("click", async () => {
+  const uid = state.inspectedDeviceUid;
+  if (!uid) return;
+  try {
+    await navigator.clipboard.writeText(uid);
+    showToast(`Copied ${uid}`, "ok");
+  } catch {
+    showToast(uid, "info");
+  }
+});
+$("inspectorUnbindBtn")?.addEventListener("click", async () => {
+  const uid = state.inspectedDeviceUid;
+  if (!uid || !confirm(`Unbind ${uid} from its current account?`)) return;
+  try {
+    await api("/api/v1/devices/unbind", { method: "POST", body: { device_uid: uid } });
+    showToast(`Unbound ${uid}`, "ok");
+    await refreshAll();
+    await openDeviceInspector({ device_uid: uid }, "overview", { preserveForm: false });
+  } catch (err) {
+    if ($("inspectorMsg")) $("inspectorMsg").textContent = err.message;
+    showToast(err.message, "error");
+  }
+});
 $("inspectorPushOtaBtn")?.addEventListener("click", async () => {
   if (!state.inspectedDeviceUid) return;
+  const uid = state.inspectedDeviceUid;
   const msgEl = $("inspectorMsg");
-  if (msgEl) msgEl.textContent = `Queuing OTA update for ${state.inspectedDeviceUid}...`;
+  const relId = $("inspectorOtaSelect")?.value || $("otaReleaseSelect")?.value || "";
+  if (!relId) {
+    if (msgEl) msgEl.textContent = "Upload or select an OTA package first (Licensing → OTA Updates).";
+    showToast("No OTA package selected.", "error");
+    return;
+  }
+  if (msgEl) msgEl.textContent = `Queuing OTA update for ${uid}...`;
   try {
-    const relId = $("otaReleaseSelect")?.value || "";
     const r = await api("/api/v1/ota/push", {
       method: "POST",
-      body: { releaseId: relId, deviceUids: [state.inspectedDeviceUid] },
+      body: { releaseId: relId, deviceUids: [uid] },
     });
-    if (msgEl) msgEl.textContent = `OTA ${r.version || ""} queued for ${state.inspectedDeviceUid}.`;
+    if (msgEl) msgEl.textContent = `OTA ${r.version || ""} queued for ${uid}.`;
+    showToast(`OTA ${r.version || ""} queued for ${uid}`, "ok");
     await refreshAll();
+    await openDeviceInspector({ device_uid: uid }, "overview", { preserveForm: true });
   } catch (err) {
     if (msgEl) msgEl.textContent = `OTA error: ${err.message}`;
+    showToast(err.message, "error");
   }
 });
 $("inspectorRebootBtn")?.addEventListener("click", () => {
