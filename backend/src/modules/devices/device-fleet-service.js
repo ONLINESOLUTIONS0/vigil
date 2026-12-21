@@ -24,6 +24,30 @@ const CATEGORY_LABELS = {
 
 const SECRET_KEY_RE = /(password|secret|passkey|privatekey|apikey|webhooktoken|bottoken|smtp_pass|authkey|token)/i;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function extractReportedOwnerContact(body = {}) {
+  const rawOwner = String(body.owner_email || body.ownerEmail || "").trim().toLowerCase().slice(0, 128);
+  const ownerEmail = rawOwner && EMAIL_RE.test(rawOwner) ? rawOwner : "";
+  const rawPhone = String(body.owner_phone || body.ownerPhone || "").trim().slice(0, 24);
+  const phoneDigits = rawPhone.replace(/\D/g, "");
+  const ownerPhone = rawPhone && /^[+\d\s()-]+$/.test(rawPhone) && phoneDigits.length >= 7 && phoneDigits.length <= 15
+    ? rawPhone
+    : "";
+  const list = Array.isArray(body.registered_emails)
+    ? body.registered_emails
+    : (Array.isArray(body.registeredEmails) ? body.registeredEmails : []);
+  const cleanEmails = [...new Set(
+    list
+      .map((e) => String(e || "").trim().toLowerCase().slice(0, 128))
+      .filter((e) => EMAIL_RE.test(e)),
+  )];
+  if (ownerEmail && !cleanEmails.includes(ownerEmail)) cleanEmails.unshift(ownerEmail);
+  return {
+    ownerEmail,
+    ownerPhone,
+    registeredEmails: cleanEmails.slice(0, 20),
+  };
+}
 const RESET_COOLDOWN_MS = 60_000;
 const RESET_WINDOW_MS = 3600_000;
 const RESET_OTP_TTL_MS = 10 * 60_000;
@@ -300,6 +324,9 @@ export function createDeviceFleetService({ store, licensing, secrets = null, mai
       owner_email: claimStatus === "unclaimed"
         ? ""
         : (claimerUser?.email || claimerEmail || primaryUser?.email || ""),
+      reported_owner_email: String(t.nvr_owner_email || ""),
+      reported_owner_phone: String(t.nvr_owner_phone || ""),
+      reported_registered_emails: Array.isArray(t.nvr_registered_emails) ? t.nvr_registered_emails : [],
     };
   }
 
@@ -582,7 +609,19 @@ export function createDeviceFleetService({ store, licensing, secrets = null, mai
       || null;
 
     let toEmail = "";
-    const ownerEmail = String(ownerUser?.email || claimerEmail || dev.telemetry_json?.billing_customer_email || dev.telemetry_json?.customer_email || "").trim().toLowerCase();
+    const reportedEmails = Array.isArray(dev.telemetry_json?.nvr_registered_emails)
+      ? dev.telemetry_json.nvr_registered_emails.map((e) => String(e || "").trim().toLowerCase()).filter(Boolean)
+      : [];
+    const reportedOwner = String(dev.telemetry_json?.nvr_owner_email || "").trim().toLowerCase();
+    const ownerEmail = String(
+      ownerUser?.email ||
+      claimerEmail ||
+      dev.telemetry_json?.billing_customer_email ||
+      dev.telemetry_json?.customer_email ||
+      reportedOwner ||
+      reportedEmails[0] ||
+      ""
+    ).trim().toLowerCase();
     if (reqEmail && EMAIL_RE.test(reqEmail)) {
       const allowedOrgUser = portalUsers.some(
         (u) => u.org_id === dev.org_id && u.status === "active" && String(u.email || "").toLowerCase() === reqEmail
@@ -591,6 +630,8 @@ export function createDeviceFleetService({ store, licensing, secrets = null, mai
         ownerEmail,
         String(dev.telemetry_json?.billing_customer_email || "").trim().toLowerCase(),
         String(dev.telemetry_json?.customer_email || "").trim().toLowerCase(),
+        reportedOwner,
+        ...reportedEmails,
       ].filter(Boolean).includes(reqEmail);
       if (allowedOrgUser || allowedKnownEmail) {
         toEmail = reqEmail;
@@ -1104,6 +1145,7 @@ export function createDeviceFleetService({ store, licensing, secrets = null, mai
 
     const platformOrg = getPlatformOrg();
     const compactCams = compactCamerasList(body.cameras);
+    const contact = extractReportedOwnerContact(body);
 
     if (!dev) {
       dev = {
@@ -1148,6 +1190,9 @@ export function createDeviceFleetService({ store, licensing, secrets = null, mai
                 non_commercial: false,
               }),
           ...(compactCams ? { cached_cameras: compactCams } : {}),
+          ...(contact.ownerEmail ? { nvr_owner_email: contact.ownerEmail } : {}),
+          ...(contact.ownerPhone ? { nvr_owner_phone: contact.ownerPhone } : {}),
+          ...(contact.registeredEmails.length ? { nvr_registered_emails: contact.registeredEmails } : {}),
         },
         created_at: new Date().toISOString(),
       };
@@ -1183,6 +1228,9 @@ export function createDeviceFleetService({ store, licensing, secrets = null, mai
             }
           : {}),
         ...(compactCams ? { cached_cameras: compactCams } : {}),
+        ...(contact.ownerEmail ? { nvr_owner_email: contact.ownerEmail } : {}),
+        ...(contact.ownerPhone ? { nvr_owner_phone: contact.ownerPhone } : {}),
+        ...(contact.registeredEmails.length ? { nvr_registered_emails: contact.registeredEmails } : {}),
       };
       store.markDirty("devices");
       if (verifiedFactoryClaim && !store.state.licenses.some((l) => l.device_id === dev.id && l.license_mode === "online_jwt")) {
@@ -1250,6 +1298,7 @@ export function createDeviceFleetService({ store, licensing, secrets = null, mai
     }
     const vCode = String(body.verification_code || body.verify_code || "").trim();
     const compactCams = compactCamerasList(body.cameras);
+    const contact = extractReportedOwnerContact(body);
     dev.online = true;
     dev.last_heartbeat_at = new Date().toISOString();
     dev.lan_ip = body.lan_ip || dev.lan_ip;
@@ -1271,6 +1320,9 @@ export function createDeviceFleetService({ store, licensing, secrets = null, mai
       ...(body.tls_fingerprint ? { tls_fingerprint: String(body.tls_fingerprint).slice(0, 128) } : {}),
       ...(Array.isArray(body.lan_ips) ? { lan_ips: body.lan_ips.map((x) => String(x || "").trim()).filter(Boolean).slice(0, 12) } : {}),
       ...(compactCams ? { cached_cameras: compactCams } : {}),
+      ...(contact.ownerEmail ? { nvr_owner_email: contact.ownerEmail } : {}),
+      ...(contact.ownerPhone ? { nvr_owner_phone: contact.ownerPhone } : {}),
+      ...(contact.registeredEmails.length ? { nvr_registered_emails: contact.registeredEmails } : {}),
       ...(isPlainObject(body.settings)
         ? {
             last_settings: scrubSettingsSecrets(body.settings),
@@ -1452,6 +1504,39 @@ export function createDeviceFleetService({ store, licensing, secrets = null, mai
       if (!uid || seen.has(uid)) continue;
       seen.add(uid);
       out.push({ ...bm, standalone: true, effective_status: "active", license_status: "active", cached_cameras: [] });
+    }
+    return out;
+  }
+
+  function listPendingEmailMatchedDevices(actor, isUplinkFn = null) {
+    const email = String(actor?.email || "").trim().toLowerCase();
+    if (!email || !EMAIL_RE.test(email)) return [];
+    if (actor?.role === "viewer") return [];
+    const out = [];
+    for (const dev of store.state.devices) {
+      if (dev.device_category !== "nvr") continue;
+      if ((dev.telemetry_json?.claim_status || "claimed") !== "unclaimed") continue;
+      const reportedOwner = String(dev.telemetry_json?.nvr_owner_email || "").trim().toLowerCase();
+      const reportedList = Array.isArray(dev.telemetry_json?.nvr_registered_emails)
+        ? dev.telemetry_json.nvr_registered_emails.map((e) => String(e || "").trim().toLowerCase())
+        : [];
+      if (email !== reportedOwner && !reportedList.includes(email)) continue;
+      const relayConnected = Boolean(isUplinkFn?.(dev.device_uid));
+      // Intentionally omit lan_ip / cached_cameras / tls_fingerprint until user confirms Verification Code.
+      out.push({
+        id: "",
+        device_uid: dev.device_uid,
+        site_name: dev.telemetry_json?.site_name || dev.device_uid,
+        device_category: dev.device_category,
+        category_label: CATEGORY_LABELS[dev.device_category] || "NVR / VMS",
+        online: Boolean(dev.online || relayConnected),
+        relay_connected: relayConnected,
+        claim_status: "pending_email_match",
+        pending_bind: true,
+        requires_verification_code: Boolean(dev.telemetry_json?.claim_code_hash || dev.stream_enc_hash),
+        matched_by_email: true,
+        last_heartbeat_at: dev.last_heartbeat_at || null,
+      });
     }
     return out;
   }
@@ -1703,6 +1788,7 @@ export function createDeviceFleetService({ store, licensing, secrets = null, mai
     uploadBackupCompat,
     formatMobileDevice,
     listMobileDevices,
+    listPendingEmailMatchedDevices,
     claimOrPairDeviceForUser,
     unbindDevice,
     verifyMobileDeviceSession,

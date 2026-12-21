@@ -1379,7 +1379,8 @@ export async function createVigilPortalApp({
       if (req.method === "GET" && pathname === "/api/nvr/mobile/devices") {
         const userConfig = iam.getMobileProfile(actor);
         const devices = deviceFleet.listMobileDevices(actor, userConfig, p2p.isNvrUplinkConnected);
-        return sendJson(req, res, 200, { ok: true, devices, user_config: userConfig });
+        const pending_devices = deviceFleet.listPendingEmailMatchedDevices(actor, p2p.isNvrUplinkConnected);
+        return sendJson(req, res, 200, { ok: true, devices, pending_devices, user_config: userConfig });
       }
       if (req.method === "POST" && pathname === "/api/nvr/mobile/pair") {
         const r = deviceFleet.claimOrPairDeviceForUser(actor, body, ip, { iam, isUplinkFn: p2p.isNvrUplinkConnected });
