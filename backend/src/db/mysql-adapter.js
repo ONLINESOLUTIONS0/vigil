@@ -44,6 +44,11 @@ const SYNC_ORDER = [
   "ota_releases",
   "resource_shares",
   "share_invites",
+  "site_handovers",
+  "unbind_requests",
+  "partner_credit_wallets",
+  "partner_credit_ledger",
+  "hardware_migrations",
   "persons",
   "person_credentials",
   "access_doors",
@@ -314,6 +319,86 @@ export async function createMysqlAdapter({
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     `);
     await pool.query(`
+      CREATE TABLE IF NOT EXISTS site_handovers (
+        id CHAR(36) PRIMARY KEY,
+        partner_org_id CHAR(36) NOT NULL,
+        site_id CHAR(36) NULL,
+        device_ids_json JSON NOT NULL,
+        customer_email VARCHAR(190) NOT NULL,
+        customer_phone VARCHAR(32) NOT NULL DEFAULT '',
+        requested_grant_scope VARCHAR(32) NOT NULL DEFAULT '',
+        requested_grant_hours INT NOT NULL DEFAULT 0,
+        handover_token_hash CHAR(64) NOT NULL,
+        status ENUM('pending', 'accepted', 'declined', 'expired', 'revoked') NOT NULL DEFAULT 'pending',
+        accepted_by_user_id CHAR(36) NULL,
+        expires_at DATETIME(3) NOT NULL,
+        responded_at DATETIME(3) NULL,
+        created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+        INDEX idx_handover_cust (customer_email, status)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS unbind_requests (
+        id CHAR(36) PRIMARY KEY,
+        org_id CHAR(36) NOT NULL,
+        device_id CHAR(36) NOT NULL,
+        device_uid VARCHAR(64) NOT NULL,
+        requester_user_id CHAR(36) NOT NULL,
+        requester_email VARCHAR(190) NOT NULL,
+        reason VARCHAR(300) NOT NULL DEFAULT '',
+        status ENUM('pending', 'approved', 'rejected', 'expired') NOT NULL DEFAULT 'pending',
+        resolved_by CHAR(36) NULL,
+        resolved_at DATETIME(3) NULL,
+        expires_at DATETIME(3) NOT NULL,
+        created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+        INDEX idx_unbind_org (org_id, status)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS partner_credit_wallets (
+        id CHAR(36) PRIMARY KEY,
+        partner_org_id CHAR(36) NOT NULL UNIQUE,
+        channel_credits INT NOT NULL DEFAULT 0,
+        door_credits INT NOT NULL DEFAULT 0,
+        ai_credits INT NOT NULL DEFAULT 0,
+        updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS partner_credit_ledger (
+        id CHAR(36) PRIMARY KEY,
+        partner_org_id CHAR(36) NOT NULL,
+        entry_type ENUM('topup', 'debit', 'refund') NOT NULL,
+        channel_delta INT NOT NULL DEFAULT 0,
+        door_delta INT NOT NULL DEFAULT 0,
+        ai_delta INT NOT NULL DEFAULT 0,
+        device_uid VARCHAR(64) NOT NULL DEFAULT '',
+        note VARCHAR(300) NOT NULL DEFAULT '',
+        actor_user_id CHAR(36) NULL,
+        created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+        INDEX idx_pcred_org (partner_org_id, created_at)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS hardware_migrations (
+        id CHAR(36) PRIMARY KEY,
+        org_id CHAR(36) NOT NULL,
+        device_id CHAR(36) NOT NULL,
+        device_uid VARCHAR(64) NOT NULL,
+        license_id CHAR(36) NULL,
+        old_hardware_id VARCHAR(128) NOT NULL DEFAULT '',
+        new_hardware_id VARCHAR(128) NOT NULL,
+        mode ENUM('online', 'dead_server') NOT NULL DEFAULT 'online',
+        status ENUM('completed', 'pending', 'rejected') NOT NULL DEFAULT 'completed',
+        reason VARCHAR(300) NOT NULL DEFAULT '',
+        requested_by CHAR(36) NULL,
+        approved_by CHAR(36) NULL,
+        created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+        resolved_at DATETIME(3) NULL,
+        INDEX idx_hwmig_org (org_id, status)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+    await pool.query(`
       CREATE TABLE IF NOT EXISTS portal_kv_settings (
         setting_key VARCHAR(64) PRIMARY KEY,
         value_json JSON NOT NULL,
@@ -346,6 +431,11 @@ export async function createMysqlAdapter({
       ota_releases,
       resource_shares,
       share_invites,
+      site_handovers,
+      unbind_requests,
+      partner_credit_wallets,
+      partner_credit_ledger,
+      hardware_migrations,
       persons,
       person_credentials,
       access_doors,
@@ -379,6 +469,11 @@ export async function createMysqlAdapter({
       q("SELECT * FROM ota_releases ORDER BY created_at DESC"),
       q("SELECT * FROM resource_shares ORDER BY created_at ASC"),
       q("SELECT * FROM share_invites ORDER BY created_at DESC"),
+      q("SELECT * FROM site_handovers ORDER BY created_at DESC"),
+      q("SELECT * FROM unbind_requests ORDER BY created_at DESC"),
+      q("SELECT * FROM partner_credit_wallets"),
+      q("SELECT * FROM partner_credit_ledger ORDER BY created_at DESC LIMIT 1000"),
+      q("SELECT * FROM hardware_migrations ORDER BY created_at DESC"),
       q("SELECT * FROM persons ORDER BY created_at ASC"),
       q("SELECT * FROM person_credentials ORDER BY created_at ASC"),
       q("SELECT * FROM access_doors"),
@@ -499,6 +594,22 @@ export async function createMysqlAdapter({
         responded_at: toIso(r.responded_at),
         created_at: toIso(r.created_at),
       })),
+      site_handovers: site_handovers.map((r) => ({
+        ...r,
+        device_ids_json: parseJsonCol(r.device_ids_json, []),
+        expires_at: toIso(r.expires_at),
+        responded_at: toIso(r.responded_at),
+        created_at: toIso(r.created_at),
+      })),
+      unbind_requests: unbind_requests.map((r) => ({
+        ...r,
+        expires_at: toIso(r.expires_at),
+        resolved_at: toIso(r.resolved_at),
+        created_at: toIso(r.created_at),
+      })),
+      partner_credit_wallets: partner_credit_wallets.map((r) => ({ ...r, updated_at: toIso(r.updated_at) })),
+      partner_credit_ledger: partner_credit_ledger.map((r) => ({ ...r, created_at: toIso(r.created_at) })),
+      hardware_migrations: hardware_migrations.map((r) => ({ ...r, created_at: toIso(r.created_at), resolved_at: toIso(r.resolved_at) })),
       persons: persons.map((r) => ({ ...r, is_supervisor: Boolean(r.is_supervisor), valid_from: toIso(r.valid_from), valid_until: toIso(r.valid_until), created_at: toIso(r.created_at) })),
       person_credentials: person_credentials.map((r) => ({ ...r, created_at: toIso(r.created_at) })),
       access_doors: access_doors.map((r) => ({ ...r, first_card_enabled: Boolean(r.first_card_enabled) })),
@@ -744,6 +855,53 @@ export async function createMysqlAdapter({
             r.delivery_channel || "email", r.invite_token_hash, JSON.stringify(r.permissions_json || {}),
             Number(r.valid_hours || 24), r.status || "pending", r.accepted_by_user_id ?? null,
             toMysqlDt(r.expires_at), toMysqlDt(r.responded_at), toMysqlDt(r.created_at),
+          ]
+        );
+      } else if (tableName === "site_handovers") {
+        await conn.execute(
+          `INSERT INTO site_handovers (id, partner_org_id, site_id, device_ids_json, customer_email, customer_phone, requested_grant_scope, requested_grant_hours, handover_token_hash, status, accepted_by_user_id, expires_at, responded_at, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON DUPLICATE KEY UPDATE status=VALUES(status), accepted_by_user_id=VALUES(accepted_by_user_id), responded_at=VALUES(responded_at)`,
+          [
+            r.id, r.partner_org_id, r.site_id ?? null, JSON.stringify(r.device_ids_json || []),
+            r.customer_email, r.customer_phone || "", r.requested_grant_scope || "", Number(r.requested_grant_hours || 0),
+            r.handover_token_hash, r.status || "pending", r.accepted_by_user_id ?? null,
+            toMysqlDt(r.expires_at), toMysqlDt(r.responded_at), toMysqlDt(r.created_at),
+          ]
+        );
+      } else if (tableName === "unbind_requests") {
+        await conn.execute(
+          `INSERT INTO unbind_requests (id, org_id, device_id, device_uid, requester_user_id, requester_email, reason, status, resolved_by, resolved_at, expires_at, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON DUPLICATE KEY UPDATE status=VALUES(status), resolved_by=VALUES(resolved_by), resolved_at=VALUES(resolved_at)`,
+          [
+            r.id, r.org_id, r.device_id, r.device_uid, r.requester_user_id, r.requester_email,
+            r.reason || "", r.status || "pending", r.resolved_by ?? null, toMysqlDt(r.resolved_at),
+            toMysqlDt(r.expires_at), toMysqlDt(r.created_at),
+          ]
+        );
+      } else if (tableName === "partner_credit_wallets") {
+        await conn.execute(
+          `INSERT INTO partner_credit_wallets (id, partner_org_id, channel_credits, door_credits, ai_credits, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?)
+           ON DUPLICATE KEY UPDATE channel_credits=VALUES(channel_credits), door_credits=VALUES(door_credits), ai_credits=VALUES(ai_credits), updated_at=VALUES(updated_at)`,
+          [r.id, r.partner_org_id, Number(r.channel_credits || 0), Number(r.door_credits || 0), Number(r.ai_credits || 0), toMysqlDt(r.updated_at || new Date().toISOString())]
+        );
+      } else if (tableName === "partner_credit_ledger") {
+        await conn.execute(
+          `INSERT IGNORE INTO partner_credit_ledger (id, partner_org_id, entry_type, channel_delta, door_delta, ai_delta, device_uid, note, actor_user_id, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [r.id, r.partner_org_id, r.entry_type, Number(r.channel_delta || 0), Number(r.door_delta || 0), Number(r.ai_delta || 0), r.device_uid || "", r.note || "", r.actor_user_id ?? null, toMysqlDt(r.created_at)]
+        );
+      } else if (tableName === "hardware_migrations") {
+        await conn.execute(
+          `INSERT INTO hardware_migrations (id, org_id, device_id, device_uid, license_id, old_hardware_id, new_hardware_id, mode, status, reason, requested_by, approved_by, created_at, resolved_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON DUPLICATE KEY UPDATE status=VALUES(status), approved_by=VALUES(approved_by), resolved_at=VALUES(resolved_at)`,
+          [
+            r.id, r.org_id, r.device_id, r.device_uid, r.license_id ?? null, r.old_hardware_id || "", r.new_hardware_id,
+            r.mode || "online", r.status || "completed", r.reason || "", r.requested_by ?? null, r.approved_by ?? null,
+            toMysqlDt(r.created_at), toMysqlDt(r.resolved_at),
           ]
         );
       } else if (tableName === "persons") {

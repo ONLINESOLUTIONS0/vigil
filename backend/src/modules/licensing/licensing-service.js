@@ -11,7 +11,7 @@ const PLAN_DEFAULT_DAYS = {
   "1y": 365,
 };
 const ALLOWED_LICENSE_STATUSES = new Set(["active", "suspended", "revoked", "expired"]);
-const DEFAULT_ENTITLEMENTS = { vms_channels: 32, acs_doors: 4, vdp_stations: 2, attendance_terminals: 2, cloud_relay_gb: 25 };
+const DEFAULT_ENTITLEMENTS = { vms_channels: 32, acs_doors: 4, vdp_stations: 2, attendance_terminals: 2, ai_channels: 0, cloud_relay_gb: 25 };
 
 function normalizeVmsChannels(raw, fallback = 32) {
   const parsed = Math.round(Number(raw));
@@ -162,6 +162,7 @@ export function createLicensingService({ store, secrets }) {
     hardwareBinding = "",
     entitlements = {},
     status = "active",
+    force = false,
   }, ip = "") {
     if (!["super_admin", "partner_admin"].includes(actor.role)) {
       return { status: 403, error: "Admin/Partner role required to issue licenses." };
@@ -211,6 +212,10 @@ export function createLicensingService({ store, secrets }) {
       non_commercial: meta.nonCommercial,
     };
     nextEnt.vms_channels = normalizeVmsChannels(nextEnt.vms_channels, Number(baseEnt.vms_channels || 32));
+    const activeOnlineCams = Number(dev.telemetry_json?.online_cameras || 0);
+    if (!force && activeOnlineCams > 0 && nextEnt.vms_channels < activeOnlineCams) {
+      return { status: 400, error: `Cannot reduce license to ${nextEnt.vms_channels} CH below ${activeOnlineCams} active online cameras.` };
+    }
     const nowIso = new Date().toISOString();
 
     dev.telemetry_json = {
@@ -894,6 +899,209 @@ export function createLicensingService({ store, secrets }) {
     };
   }
 
+  function getOrCreateWallet(partnerOrgId) {
+    if (!Array.isArray(store.state.partner_credit_wallets)) store.state.partner_credit_wallets = [];
+    let w = store.state.partner_credit_wallets.find((x) => x.partner_org_id === partnerOrgId);
+    if (!w) {
+      w = { id: crypto.randomUUID(), partner_org_id: partnerOrgId, channel_credits: 0, door_credits: 0, ai_credits: 0, updated_at: new Date().toISOString() };
+      store.state.partner_credit_wallets.push(w);
+    }
+    return w;
+  }
+
+  function topUpPartnerCredits(actor, { partnerOrgId, channelCredits = 0, doorCredits = 0, aiCredits = 0, note = "" } = {}, ip = "") {
+    if (actor.role !== "super_admin") return { status: 403, error: "Only super_admin can credit partner pools." };
+    const partner = store.state.organizations.find((o) => o.id === partnerOrgId && o.org_type === "partner");
+    if (!partner) return { status: 404, error: "Partner organization not found." };
+    const chD = Math.max(0, Math.round(Number(channelCredits || 0)));
+    const drD = Math.max(0, Math.round(Number(doorCredits || 0)));
+    const aiD = Math.max(0, Math.round(Number(aiCredits || 0)));
+    if (chD + drD + aiD <= 0) return { status: 400, error: "Provide at least one positive credit amount." };
+    const w = getOrCreateWallet(partner.id);
+    w.channel_credits += chD;
+    w.door_credits += drD;
+    w.ai_credits += aiD;
+    w.updated_at = new Date().toISOString();
+    if (!Array.isArray(store.state.partner_credit_ledger)) store.state.partner_credit_ledger = [];
+    const entry = {
+      id: crypto.randomUUID(),
+      partner_org_id: partner.id,
+      entry_type: "topup",
+      channel_delta: chD,
+      door_delta: drD,
+      ai_delta: aiD,
+      device_uid: "",
+      note: String(note || "Super admin top-up").trim().slice(0, 300),
+      actor_user_id: actor.id,
+      created_at: new Date().toISOString(),
+    };
+    store.state.partner_credit_ledger.unshift(entry);
+    store.markDirty("partner_credit_wallets");
+    store.markDirty("partner_credit_ledger");
+    appendAuditEntry(store, { orgId: partner.id, actorUserId: actor.id, actorEmail: actor.email, actorIp: ip, action: "partner_credit_topup", targetRef: partner.slug, outcome: "success", details: { chD, drD, aiD } });
+    return { status: 200, data: { ok: true, wallet: w, entry } };
+  }
+
+  function getPartnerWallet(actor, partnerOrgId = "") {
+    const targetOrg = actor.role === "super_admin" ? (partnerOrgId || actor.org_id) : actor.org_id;
+    if (!["super_admin", "partner_admin"].includes(actor.role)) return { status: 403, error: "Partner or Admin role required." };
+    const wallet = (store.state.partner_credit_wallets || []).find((x) => x.partner_org_id === targetOrg) || {
+      partner_org_id: targetOrg, channel_credits: 0, door_credits: 0, ai_credits: 0,
+    };
+    const ledger = (store.state.partner_credit_ledger || []).filter((e) => actor.role === "super_admin" && !partnerOrgId ? true : e.partner_org_id === targetOrg).slice(0, 100);
+    return { status: 200, data: { ok: true, wallet, wallets: actor.role === "super_admin" ? store.state.partner_credit_wallets : [wallet], ledger } };
+  }
+
+  function redeemPartnerCreditsForDevice(actor, { deviceId = "", deviceUid = "", channels = 0, acsDoors = 0, aiChannels = 0, planCode = "1y", durationDays = 365 } = {}, ip = "") {
+    if (!["super_admin", "partner_admin"].includes(actor.role)) return { status: 403, error: "Partner or Admin role required." };
+    const normUid = String(deviceUid || "").trim().toUpperCase();
+    const dev = store.state.devices.find((d) => ((deviceId && d.id === deviceId) || (normUid && d.device_uid === normUid)) && store.assertRecordScope(d, actor));
+    if (!dev) return { status: 404, error: "Device not found in authorized scope." };
+    const chNeed = Math.max(0, Math.round(Number(channels || 0)));
+    const drNeed = Math.max(0, Math.round(Number(acsDoors || 0)));
+    const aiNeed = Math.max(0, Math.round(Number(aiChannels || 0)));
+    if (chNeed + drNeed + aiNeed <= 0) return { status: 400, error: "Specify positive channel/door/AI credits to redeem." };
+    const partnerOrgId = actor.role === "partner_admin" ? actor.org_id : (store.state.organizations.find((o) => o.id === dev.org_id)?.parent_org_id || actor.org_id);
+    const w = getOrCreateWallet(partnerOrgId);
+    if (w.channel_credits < chNeed || w.door_credits < drNeed || w.ai_credits < aiNeed) {
+      return { status: 402, error: `Insufficient partner credit pool (available: ${w.channel_credits} CH, ${w.door_credits} doors, ${w.ai_credits} AI).` };
+    }
+    const existingLic = store.state.licenses.find((l) => l.device_id === dev.id && l.license_mode === "online_jwt");
+    const prevEnt = existingLic?.entitlements_json || {};
+    const granted = grantOrUpdateLicense(actor, {
+      orgId: dev.org_id,
+      deviceId: dev.id,
+      planCode,
+      durationDays,
+      extendFromExisting: true,
+      entitlements: {
+        ...prevEnt,
+        ...(chNeed > 0 ? { vms_channels: chNeed } : {}),
+        ...(drNeed > 0 ? { acs_doors: drNeed } : {}),
+        ...(aiNeed > 0 ? { ai_channels: aiNeed } : {}),
+      },
+      status: "active",
+    }, ip);
+    if (granted.status !== 200) return granted;
+    w.channel_credits -= chNeed;
+    w.door_credits -= drNeed;
+    w.ai_credits -= aiNeed;
+    w.updated_at = new Date().toISOString();
+    const entry = {
+      id: crypto.randomUUID(),
+      partner_org_id: partnerOrgId,
+      entry_type: "debit",
+      channel_delta: -chNeed,
+      door_delta: -drNeed,
+      ai_delta: -aiNeed,
+      device_uid: dev.device_uid,
+      note: `Redeemed for ${dev.device_uid} (${planCode})`,
+      actor_user_id: actor.id,
+      created_at: new Date().toISOString(),
+    };
+    if (!Array.isArray(store.state.partner_credit_ledger)) store.state.partner_credit_ledger = [];
+    store.state.partner_credit_ledger.unshift(entry);
+    store.markDirty("partner_credit_wallets");
+    store.markDirty("partner_credit_ledger");
+    return { status: 200, data: { ok: true, wallet: w, entry, license: granted.data.license, license_jwt: granted.data.license_jwt } };
+  }
+
+  function migrateLicenseHardware(actor, licenseId, { newHardwareId = "", reason = "", mode = "online" } = {}, ip = "") {
+    const cleanHw = String(newHardwareId || "").trim();
+    if (cleanHw.length < 16) return { status: 400, error: "Valid newHardwareId (>=16 hex chars) is required." };
+    const lic = store.state.licenses.find((l) => l.id === licenseId && store.assertRecordScope(l, actor));
+    if (!lic) return { status: 404, error: "License not found in authorized scope." };
+    const dev = store.state.devices.find((d) => d.id === lic.device_id);
+    if (!dev) return { status: 404, error: "Linked device not found." };
+    const isDirect = store.hasDirectOrgOwnership(actor, dev.org_id);
+    if (!isDirect || !["super_admin", "partner_admin", "org_owner"].includes(actor.role)) {
+      return { status: 403, error: "Forbidden to migrate this license." };
+    }
+    const cleanMode = mode === "dead_server" ? "dead_server" : "online";
+    if (!Array.isArray(store.state.hardware_migrations)) store.state.hardware_migrations = [];
+    const nowIso = new Date().toISOString();
+    const oldHw = dev.hardware_id || lic.hardware_id_lock || "";
+    if (cleanMode === "dead_server" && actor.role !== "super_admin") {
+      const pending = {
+        id: crypto.randomUUID(),
+        org_id: dev.org_id,
+        device_id: dev.id,
+        device_uid: dev.device_uid,
+        license_id: lic.id,
+        old_hardware_id: oldHw,
+        new_hardware_id: cleanHw,
+        mode: "dead_server",
+        status: "pending",
+        reason: String(reason || "Dead server reset requested").trim().slice(0, 300),
+        requested_by: actor.id,
+        approved_by: null,
+        created_at: nowIso,
+        resolved_at: null,
+      };
+      store.state.hardware_migrations.unshift(pending);
+      store.markDirty("hardware_migrations");
+      appendAuditEntry(store, { orgId: dev.org_id, actorUserId: actor.id, actorEmail: actor.email, actorIp: ip, action: "license_migration_request", targetRef: dev.device_uid, outcome: "success", details: { oldHw, newHw: cleanHw, mode: cleanMode } });
+      return { status: 202, data: { ok: true, pending: true, migration: pending } };
+    }
+    dev.hardware_id = cleanHw;
+    lic.hardware_id_lock = lic.hardware_binding === "portable" ? "" : cleanHw;
+    lic.deactivated_at = null;
+    lic.updated_at = nowIso;
+    lic.updated_by = actor.id;
+    const mig = {
+      id: crypto.randomUUID(),
+      org_id: dev.org_id,
+      device_id: dev.id,
+      device_uid: dev.device_uid,
+      license_id: lic.id,
+      old_hardware_id: oldHw,
+      new_hardware_id: cleanHw,
+      mode: cleanMode,
+      status: "completed",
+      reason: String(reason || "Hardware migration").trim().slice(0, 300),
+      requested_by: actor.id,
+      approved_by: actor.id,
+      created_at: nowIso,
+      resolved_at: nowIso,
+    };
+    store.state.hardware_migrations.unshift(mig);
+    store.markDirty("devices");
+    store.markDirty("licenses");
+    store.markDirty("hardware_migrations");
+    const org = store.state.organizations.find((o) => o.id === dev.org_id);
+    const jwt = issueOnlineLicenseJwt(dev, org?.name || "");
+    appendAuditEntry(store, { orgId: dev.org_id, actorUserId: actor.id, actorEmail: actor.email, actorIp: ip, action: "license_hardware_migrate", targetRef: dev.device_uid, outcome: "success", details: { oldHw, newHw: cleanHw, mode: cleanMode } });
+    return { status: 200, data: { ok: true, migration: mig, license: lic, license_jwt: jwt } };
+  }
+
+  function resolveHardwareMigration(actor, migrationId, { action = "approve" } = {}, ip = "") {
+    if (actor.role !== "super_admin") return { status: 403, error: "Only super_admin can approve dead-server resets." };
+    const mig = (store.state.hardware_migrations || []).find((m) => m.id === migrationId);
+    if (!mig) return { status: 404, error: "Migration request not found." };
+    if (mig.status !== "pending") return { status: 409, error: `Migration already ${mig.status}.` };
+    const nowIso = new Date().toISOString();
+    mig.approved_by = actor.id;
+    mig.resolved_at = nowIso;
+    if (action !== "approve") {
+      mig.status = "rejected";
+      store.markDirty("hardware_migrations");
+      return { status: 200, data: { ok: true, migration: mig } };
+    }
+    const dev = store.state.devices.find((d) => d.id === mig.device_id);
+    const lic = store.state.licenses.find((l) => l.id === mig.license_id);
+    if (!dev || !lic) return { status: 404, error: "Device or license missing." };
+    dev.hardware_id = mig.new_hardware_id;
+    lic.hardware_id_lock = lic.hardware_binding === "portable" ? "" : mig.new_hardware_id;
+    lic.updated_at = nowIso;
+    lic.updated_by = actor.id;
+    mig.status = "completed";
+    store.markDirty("devices");
+    store.markDirty("licenses");
+    store.markDirty("hardware_migrations");
+    appendAuditEntry(store, { orgId: dev.org_id, actorUserId: actor.id, actorEmail: actor.email, actorIp: ip, action: "license_dead_server_approved", targetRef: dev.device_uid, outcome: "success" });
+    return { status: 200, data: { ok: true, migration: mig, license: lic } };
+  }
+
   return {
     issueOnlineLicenseJwt,
     grantOrUpdateLicense,
@@ -902,6 +1110,11 @@ export function createLicensingService({ store, secrets }) {
     issueOfflineKey,
     revokeOfflineKey,
     buildSignedLicenseCrl,
+    topUpPartnerCredits,
+    getPartnerWallet,
+    redeemPartnerCreditsForDevice,
+    migrateLicenseHardware,
+    resolveHardwareMigration,
     provisionHardwareNvr,
     verifyLicenseToken,
     publishOtaRelease,

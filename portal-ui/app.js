@@ -1301,7 +1301,7 @@ async function refreshAll() {
     refreshBtn.textContent = "Refreshing...";
   }
   try {
-    const [devs, sitesRes, usrs, doors, vdp, lics, offKeys, shares, shareInvs, grantsRes, otaRes, rulesRes, orgsRes, logs, evs] = await Promise.all([
+    const [devs, sitesRes, usrs, doors, vdp, lics, offKeys, shares, shareInvs, grantsRes, handoversRes, unbindReqsRes, creditsRes, migsRes, otaRes, rulesRes, orgsRes, logs, evs] = await Promise.all([
       api("/api/v1/devices"),
       api("/api/v1/sites").catch(() => ({ sites: [] })),
       api("/api/v1/users").catch(() => ({ users: [] })),
@@ -1312,6 +1312,10 @@ async function refreshAll() {
       api("/api/v1/shares").catch(() => ({ shares: [] })),
       api("/api/v1/shares/invites").catch(() => ({ invites: [] })),
       api("/api/v1/partner-grants").catch(() => ({ grants: [] })),
+      api("/api/v1/devices/handovers").catch(() => ({ handovers: [] })),
+      api("/api/v1/devices/unbind-requests").catch(() => ({ requests: [] })),
+      api("/api/v1/partners/credits").catch(() => ({ wallets: [] })),
+      api("/api/v1/licenses/migrations").catch(() => ({ migrations: [] })),
       api("/api/v1/ota/releases").catch(() => ({ releases: [] })),
       api("/api/v1/acs/linkage-rules").catch(() => ({ rules: [] })),
       api("/api/v1/orgs").catch(() => ({ organizations: [] })),
@@ -1604,11 +1608,112 @@ async function refreshAll() {
             await refreshAll();
           });
           wrap.appendChild(stBtn);
+          const migBtn = document.createElement("button");
+          migBtn.type = "button";
+          migBtn.className = "btn secondary sm";
+          migBtn.textContent = "Migrate HW";
+          migBtn.addEventListener("click", async () => {
+            const newHw = window.prompt(`Enter new Hardware ID (>=16 chars) for ${l.device_uid || l.id}:`);
+            if (!newHw || newHw.trim().length < 16) return;
+            await api(`/api/v1/licenses/${encodeURIComponent(l.id)}/migrate-hardware`, { method: "POST", body: { newHardwareId: newHw.trim(), mode: "online", reason: "Console migration" } });
+            showToast("License hardware ID migrated", "ok");
+            await refreshAll();
+          });
+          wrap.appendChild(migBtn);
         }
         return wrap.childNodes.length ? wrap : null;
       },
       "No cloud licenses issued in this scope yet."
     );
+
+    if ($("partnerWalletsTable")) {
+      const orgNameById = new Map(state.orgs.map((o) => [o.id, o.name]));
+      renderTable(
+        $("partnerWalletsTable"),
+        ["Partner Org", "Channel Credits", "Door Credits", "AI Credits"],
+        (creditsRes?.wallets || []).map((w) => ({
+          raw: w,
+          cells: [orgNameById.get(w.partner_org_id) || w.partner_org_id, w.channel_credits || 0, w.door_credits || 0, w.ai_credits || 0],
+        })),
+        null,
+        "No partner credit pools provisioned yet."
+      );
+    }
+
+    if ($("hwMigrationsTable")) {
+      renderTable(
+        $("hwMigrationsTable"),
+        ["Device UID", "Mode", "New Hardware", "Status"],
+        (migsRes?.migrations || []).map((m) => ({
+          raw: m,
+          cells: [m.device_uid, m.mode, String(m.new_hardware_id || "").slice(0, 12) + "…", m.status],
+        })),
+        state.user?.role === "super_admin" ? (m) => {
+          if (m.status !== "pending") return null;
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = "btn primary sm";
+          b.textContent = "Approve Reset";
+          b.addEventListener("click", async () => {
+            await api(`/api/v1/licenses/migrations/${encodeURIComponent(m.id)}/resolve`, { method: "POST", body: { action: "approve" } });
+            showToast("Dead-server migration approved", "ok");
+            await refreshAll();
+          });
+          return b;
+        } : null,
+        "No hardware migrations recorded."
+      );
+    }
+
+    if ($("handoversTable")) {
+      renderTable(
+        $("handoversTable"),
+        ["Customer Email", "Devices", "Grant Scope", "Status"],
+        (handoversRes?.handovers || []).map((h) => ({
+          raw: h,
+          cells: [h.customer_email, (h.device_ids_json || []).length, h.requested_grant_scope || "None", h.status],
+        })),
+        (h) => {
+          if (h.status !== "pending" || String(state.user?.email || "").toLowerCase() !== h.customer_email) return null;
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = "btn primary sm";
+          b.textContent = "Accept Site";
+          b.addEventListener("click", async () => {
+            await api("/api/v1/devices/handovers/accept", { method: "POST", body: { handoverId: h.id, approveMaintenanceGrant: true } });
+            showToast("Site handover accepted", "ok");
+            await refreshAll();
+          });
+          return b;
+        },
+        "No site handovers pending."
+      );
+    }
+
+    if ($("unbindRequestsTable")) {
+      renderTable(
+        $("unbindRequestsTable"),
+        ["Device UID", "Requester", "Reason", "Status"],
+        (unbindReqsRes?.requests || []).map((r) => ({
+          raw: r,
+          cells: [r.device_uid, r.requester_email, r.reason || "-", r.status],
+        })),
+        (r) => {
+          if (r.status !== "pending" || !["super_admin", "org_owner"].includes(state.user?.role)) return null;
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = "btn danger sm";
+          b.textContent = "Approve Unbind";
+          b.addEventListener("click", async () => {
+            await api(`/api/v1/devices/unbind-requests/${encodeURIComponent(r.id)}/resolve`, { method: "POST", body: { action: "approve" } });
+            showToast("Unbind request approved", "ok");
+            await refreshAll();
+          });
+          return b;
+        },
+        "No unbind requests."
+      );
+    }
 
     if ($("offlineKeysTable")) {
       renderTable(

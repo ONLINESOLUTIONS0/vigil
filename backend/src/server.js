@@ -1291,6 +1291,11 @@ export async function createVigilPortalApp({
         const r = iam.createOrganization(actor, body, ip);
         return sendJson(req, res, r.status, r.data || { error: r.error });
       }
+      const mOrgBrand = pathname.match(/^\/api\/v1\/orgs\/([^/]+)\/branding$/);
+      if (req.method === "PUT" && mOrgBrand) {
+        const r = iam.updateOrgBranding(actor, decodeURIComponent(mOrgBrand[1]), body, ip);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
       if (req.method === "GET" && pathname === "/api/v1/users") {
         const orgMap = new Map(store.state.organizations.map((o) => [o.id, o]));
         const list = store.filterByScope(store.state.portal_users, actor, actingOrgHdr).map((u) => {
@@ -1389,6 +1394,35 @@ export async function createVigilPortalApp({
       }
       if (req.method === "POST" && pathname === "/api/v1/devices/unbind") {
         const r = deviceFleet.unbindDevice(body, actor, ip);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+      if (req.method === "GET" && pathname === "/api/v1/devices/handovers") {
+        const r = deviceFleet.listSiteHandovers(actor);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+      if (req.method === "POST" && pathname === "/api/v1/devices/handovers") {
+        const r = deviceFleet.createSiteHandover(actor, body, ip);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+      if (req.method === "POST" && pathname === "/api/v1/devices/handovers/accept") {
+        const r = deviceFleet.acceptSiteHandover(actor, body, ip);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+      if (req.method === "POST" && pathname === "/api/v1/devices/transfer-ownership") {
+        const r = deviceFleet.transferDeviceOwnership(actor, body, ip);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+      if (req.method === "GET" && pathname === "/api/v1/devices/unbind-requests") {
+        const r = deviceFleet.listUnbindRequests(actor);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+      if (req.method === "POST" && pathname === "/api/v1/devices/unbind-requests") {
+        const r = deviceFleet.createUnbindRequest(actor, body, ip);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+      const mUbRes = pathname.match(/^\/api\/v1\/devices\/unbind-requests\/([^/]+)\/resolve$/);
+      if (req.method === "POST" && mUbRes) {
+        const r = deviceFleet.resolveUnbindRequest(actor, decodeURIComponent(mUbRes[1]), body, ip);
         return sendJson(req, res, r.status, r.data || { error: r.error });
       }
 
@@ -1591,6 +1625,7 @@ export async function createVigilPortalApp({
             hardwareBinding: body.hardwareBinding || body.hardware_binding,
             entitlements: entIn,
             status: body.status,
+            force: Boolean(body.force),
           },
           ip
         );
@@ -1636,6 +1671,32 @@ export async function createVigilPortalApp({
       const mOffRevoke = pathname.match(/^\/api\/v1\/licenses\/offline-keys\/([^/]+)\/revoke$/);
       if (req.method === "POST" && mOffRevoke) {
         const r = licensing.revokeOfflineKey(actor, decodeURIComponent(mOffRevoke[1]), body, ip);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+      if (req.method === "GET" && pathname === "/api/v1/partners/credits") {
+        const r = licensing.getPartnerWallet(actor, reqUrl.searchParams.get("partnerOrgId") || actingOrgHdr || "");
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+      if (req.method === "POST" && pathname === "/api/v1/partners/credits/topup") {
+        const r = licensing.topUpPartnerCredits(actor, body, ip);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+      if (req.method === "POST" && pathname === "/api/v1/partners/credits/redeem") {
+        const r = licensing.redeemPartnerCreditsForDevice(actor, body, ip);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+      if (req.method === "GET" && pathname === "/api/v1/licenses/migrations") {
+        const list = store.filterByScope(store.state.hardware_migrations || [], actor, actingOrgHdr);
+        return sendJson(req, res, 200, { ok: true, migrations: list });
+      }
+      const mMigReq = pathname.match(/^\/api\/v1\/licenses\/([^/]+)\/migrate-hardware$/);
+      if (req.method === "POST" && mMigReq) {
+        const r = licensing.migrateLicenseHardware(actor, decodeURIComponent(mMigReq[1]), body, ip);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+      const mMigRes = pathname.match(/^\/api\/v1\/licenses\/migrations\/([^/]+)\/resolve$/);
+      if (req.method === "POST" && mMigRes) {
+        const r = licensing.resolveHardwareMigration(actor, decodeURIComponent(mMigRes[1]), body, ip);
         return sendJson(req, res, r.status, r.data || { error: r.error });
       }
       if (req.method === "POST" && pathname === "/api/v1/licenses/verify") {

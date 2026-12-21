@@ -251,7 +251,7 @@ export function calculateChannelQuote({ plan, channelCount, slabs = [], settings
     };
   }
 
-  const baseInstallationMinor = plan?.include_base_fee !== false ? scale(settings.base_installation_minor || 0) : 0;
+  const baseInstallationMinor = (!existingActive && plan?.include_base_fee !== false) ? scale(settings.base_installation_minor || 0) : 0;
   const { channelChargeMinor, effectiveChannels, breakdown } = computeSlabCharge(reqChannels, activeSlabs, strategy, scale);
   const tax = applyTaxSummary(baseInstallationMinor + channelChargeMinor, settings);
   return {
@@ -1663,6 +1663,12 @@ export function createBillingService({
     }
     const ev = JSON.parse(rawBody || "{}");
     const eventName = String(ev.event || "");
+    if (eventName === "refund.processed" || eventName === "payment.refunded") {
+      const refPayId = ev.payload?.refund?.entity?.payment_id || ev.payload?.payment?.entity?.id || "";
+      const ord = store.state.billing_orders.find((o) => refPayId && o.gateway_payment_id === refPayId);
+      if (ord) return handleRefundOrder(ord, `razorpay:${eventName}`, ip);
+      return { status: 200, data: { ok: true, ignored: true } };
+    }
     if (!["payment.captured", "order.paid"].includes(eventName)) {
       return { status: 200, data: { ok: true, ignored: true } };
     }
@@ -1695,6 +1701,12 @@ export function createBillingService({
       return { status: 401, error: "Invalid Stripe webhook signature." };
     }
     const ev = JSON.parse(rawBody || "{}");
+    if (ev.type === "charge.refunded" || ev.type === "charge.dispute.created") {
+      const pi = String(ev.data?.object?.payment_intent || ev.data?.object?.id || "");
+      const ord = store.state.billing_orders.find((o) => pi && o.gateway_payment_id === pi);
+      if (ord) return handleRefundOrder(ord, `stripe:${ev.type}`, ip);
+      return { status: 200, data: { ok: true, ignored: true } };
+    }
     if (ev.type !== "checkout.session.completed") {
       return { status: 200, data: { ok: true, ignored: true } };
     }
@@ -1709,6 +1721,23 @@ export function createBillingService({
     order.gateway_payment_id = String(sess.payment_intent || sess.id || "");
     const done = completePaidOrder(order, ip);
     return { status: 200, data: { ok: true, paid: true, orderId: done.order.id } };
+  }
+
+  function handleRefundOrder(order, reason, ip = "") {
+    const now = new Date().toISOString();
+    order.status = "refunded";
+    order.updated_at = now;
+    store.markDirty("billing_orders");
+    const dev = store.state.devices.find((d) => (order.device_id && d.id === order.device_id) || d.device_uid === order.device_uid);
+    const lic = dev ? store.state.licenses.find((l) => l.device_id === dev.id && l.license_mode === "online_jwt") : null;
+    if (lic && lic.plan_code !== "lifetime") {
+      lic.status = "suspended";
+      lic.updated_at = now;
+      store.markDirty("licenses");
+      onDeviceEvent?.(dev.device_uid, { type: "sync_license", device_uid: dev.device_uid, license_status: "suspended" });
+    }
+    appendAuditEntry(store, { orgId: order.org_id, actorEmail: "payment-webhook", actorIp: ip, action: "billing_order_refunded", targetRef: order.order_number, outcome: "success", details: { reason, licenseSuspended: Boolean(lic && lic.plan_code !== "lifetime") } });
+    return { status: 200, data: { ok: true, refunded: true, orderId: order.id, licenseSuspended: Boolean(lic && lic.plan_code !== "lifetime") } };
   }
 
   function getPublicOrderStatus(orderId) {

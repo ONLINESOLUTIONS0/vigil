@@ -730,6 +730,30 @@ export function createIamService({ store, secrets, sendOtpHook = null, mailerHoo
     return getMobileProfile(user);
   }
 
+  function updateOrgBranding(actor, orgId, body = {}, ip = "") {
+    const org = store.state.organizations.find((o) => o.id === orgId);
+    if (!org) return { status: 404, error: "Organization not found." };
+    const canEdit = actor.role === "super_admin" || (actor.role === "partner_admin" && actor.org_id === org.id);
+    if (!canEdit) return { status: 403, error: "Insufficient privileges to edit organization branding." };
+    const prev = org.branding_json && typeof org.branding_json === "object" ? org.branding_json : {};
+    const safeUrl = (u) => {
+      const s = String(u || "").trim().slice(0, 300);
+      return !s || /^https?:\/\//i.test(s) ? s : "";
+    };
+    org.branding_json = {
+      ...prev,
+      brandName: String(body.brandName ?? body.brand_name ?? prev.brandName ?? org.name).trim().slice(0, 80),
+      logoUrl: safeUrl(body.logoUrl ?? body.logo_url ?? prev.logoUrl ?? ""),
+      supportPhone: String(body.supportPhone ?? body.support_phone ?? prev.supportPhone ?? "").trim().slice(0, 32),
+      whatsappNumber: String(body.whatsappNumber ?? body.whatsapp_number ?? prev.whatsappNumber ?? "").trim().slice(0, 32),
+      supportEmail: String(body.supportEmail ?? body.support_email ?? prev.supportEmail ?? "").trim().slice(0, 128),
+      primaryColor: /^#[0-9a-fA-F]{6}$/.test(String(body.primaryColor || prev.primaryColor || "")) ? String(body.primaryColor || prev.primaryColor) : (prev.primaryColor || "#0ea5e9"),
+    };
+    store.markDirty("organizations");
+    appendAuditEntry(store, { orgId: org.id, actorUserId: actor.id, actorEmail: actor.email, actorIp: ip, action: "org_branding_update", targetRef: org.slug, outcome: "success" });
+    return { status: 200, data: { ok: true, org } };
+  }
+
   return {
     sanitizeUser,
     issueSessionTokens,
@@ -750,6 +774,7 @@ export function createIamService({ store, secrets, sendOtpHook = null, mailerHoo
     changePassword,
     createOrganization,
     createUserInOrg,
+    updateOrgBranding,
     createSupportGrant,
     listSupportGrants,
     revokeSupportGrant,

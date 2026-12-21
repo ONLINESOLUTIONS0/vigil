@@ -553,3 +553,79 @@ CREATE TABLE IF NOT EXISTS portal_kv_settings (
     value_json            JSON NOT NULL,
     updated_at            DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 9. HIK-PARTNER PRO HANDOVER, UNBIND REQUESTS, MIGRATION & DEALER CREDIT POOLS
+CREATE TABLE IF NOT EXISTS site_handovers (
+    id                    CHAR(36) PRIMARY KEY,
+    partner_org_id        CHAR(36) NOT NULL,
+    site_id               CHAR(36) NULL,
+    device_ids_json       JSON NOT NULL,
+    customer_email        VARCHAR(190) NOT NULL,
+    customer_phone        VARCHAR(32) NOT NULL DEFAULT '',
+    requested_grant_scope VARCHAR(32) NOT NULL DEFAULT '',
+    requested_grant_hours INT NOT NULL DEFAULT 0,
+    handover_token_hash   CHAR(64) NOT NULL,
+    status                ENUM('pending', 'accepted', 'declined', 'expired', 'revoked') NOT NULL DEFAULT 'pending',
+    accepted_by_user_id   CHAR(36) NULL,
+    expires_at            DATETIME(3) NOT NULL,
+    responded_at          DATETIME(3) NULL,
+    created_at            DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    INDEX idx_handover_cust (customer_email, status)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS unbind_requests (
+    id                CHAR(36) PRIMARY KEY,
+    org_id            CHAR(36) NOT NULL,
+    device_id         CHAR(36) NOT NULL,
+    device_uid        VARCHAR(64) NOT NULL,
+    requester_user_id CHAR(36) NOT NULL,
+    requester_email   VARCHAR(190) NOT NULL,
+    reason            VARCHAR(300) NOT NULL DEFAULT '',
+    status            ENUM('pending', 'approved', 'rejected', 'expired') NOT NULL DEFAULT 'pending',
+    resolved_by       CHAR(36) NULL,
+    resolved_at       DATETIME(3) NULL,
+    expires_at        DATETIME(3) NOT NULL,
+    created_at        DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    INDEX idx_unbind_org (org_id, status)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS partner_credit_wallets (
+    id              CHAR(36) PRIMARY KEY,
+    partner_org_id  CHAR(36) NOT NULL UNIQUE,
+    channel_credits INT NOT NULL DEFAULT 0,
+    door_credits    INT NOT NULL DEFAULT 0,
+    ai_credits      INT NOT NULL DEFAULT 0,
+    updated_at      DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS partner_credit_ledger (
+    id             CHAR(36) PRIMARY KEY,
+    partner_org_id CHAR(36) NOT NULL,
+    entry_type     ENUM('topup', 'debit', 'refund') NOT NULL,
+    channel_delta  INT NOT NULL DEFAULT 0,
+    door_delta     INT NOT NULL DEFAULT 0,
+    ai_delta       INT NOT NULL DEFAULT 0,
+    device_uid     VARCHAR(64) NOT NULL DEFAULT '',
+    note           VARCHAR(300) NOT NULL DEFAULT '',
+    actor_user_id  CHAR(36) NULL,
+    created_at     DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    INDEX idx_pcred_org (partner_org_id, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS hardware_migrations (
+    id              CHAR(36) PRIMARY KEY,
+    org_id          CHAR(36) NOT NULL,
+    device_id       CHAR(36) NOT NULL,
+    device_uid      VARCHAR(64) NOT NULL,
+    license_id      CHAR(36) NULL,
+    old_hardware_id VARCHAR(128) NOT NULL DEFAULT '',
+    new_hardware_id VARCHAR(128) NOT NULL,
+    mode            ENUM('online', 'dead_server') NOT NULL DEFAULT 'online',
+    status          ENUM('completed', 'pending', 'rejected') NOT NULL DEFAULT 'completed',
+    reason          VARCHAR(300) NOT NULL DEFAULT '',
+    requested_by    CHAR(36) NULL,
+    approved_by     CHAR(36) NULL,
+    created_at      DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    resolved_at     DATETIME(3) NULL,
+    INDEX idx_hwmig_org (org_id, status)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

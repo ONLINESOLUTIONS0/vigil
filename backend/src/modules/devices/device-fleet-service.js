@@ -1719,6 +1719,7 @@ export function createDeviceFleetService({ store, licensing, secrets = null, mai
       device_uid: dev.device_uid,
       site_name: dev.telemetry_json?.site_name || org?.name || dev.device_uid,
       company_name: org?.name || "Vigil Portal",
+      ...(org?.branding_json && Object.keys(org.branding_json).length ? { partner_branding: org.branding_json } : {}),
       device_category: dev.device_category,
       protocol: dev.protocol,
       uplink_mode: dev.uplink_mode || "p2p",
@@ -1932,6 +1933,201 @@ export function createDeviceFleetService({ store, licensing, secrets = null, mai
     return { status: 404, error: `NVR '${devUid || "unknown"}' is offline or has not enabled Vigil Cloud Access yet.` };
   }
 
+  function createSiteHandover(actor, { deviceIds = [], siteId = null, customerEmail = "", customerPhone = "", requestedGrantScope = "health_only", requestedGrantHours = 168 } = {}, ip = "") {
+    if (!["super_admin", "partner_admin"].includes(actor.role)) {
+      return { status: 403, error: "Only partners/admins can initiate site handover." };
+    }
+    const cleanEmail = String(customerEmail || "").trim().toLowerCase();
+    if (!EMAIL_RE.test(cleanEmail)) return { status: 400, error: "Valid customerEmail is required." };
+    const ids = Array.isArray(deviceIds) ? [...new Set(deviceIds.map((x) => String(x || "").trim()).filter(Boolean))] : [];
+    const targetDevs = store.state.devices.filter((d) =>
+      ((ids.length && ids.includes(d.id)) || (siteId && d.site_id === siteId)) && store.hasDirectOrgOwnership(actor, d.org_id)
+    );
+    if (!targetDevs.length) return { status: 404, error: "No authorized devices matched for handover." };
+    const token = `vgl_hnd_${crypto.randomBytes(18).toString("base64url")}`;
+    const rec = {
+      id: crypto.randomUUID(),
+      partner_org_id: actor.role === "partner_admin" ? actor.org_id : targetDevs[0].org_id,
+      site_id: siteId || null,
+      device_ids_json: targetDevs.map((d) => d.id),
+      customer_email: cleanEmail,
+      customer_phone: String(customerPhone || "").trim().slice(0, 32),
+      requested_grant_scope: ["", "health_only", "config_read", "config_write", "firmware_ota", "audit_read", "live_debug"].includes(requestedGrantScope) ? requestedGrantScope : "health_only",
+      requested_grant_hours: Math.max(0, Math.min(168, Number(requestedGrantHours || 0))),
+      handover_token_hash: sha256Hex(token),
+      status: "pending",
+      accepted_by_user_id: null,
+      expires_at: new Date(Date.now() + 72 * 3600_000).toISOString(),
+      responded_at: null,
+      created_at: new Date().toISOString(),
+    };
+    if (!Array.isArray(store.state.site_handovers)) store.state.site_handovers = [];
+    store.state.site_handovers.unshift(rec);
+    store.markDirty("site_handovers");
+    appendAuditEntry(store, { orgId: rec.partner_org_id, actorUserId: actor.id, actorEmail: actor.email, actorIp: ip, action: "site_handover_create", targetRef: cleanEmail, outcome: "success", details: { devices: rec.device_ids_json.length } });
+    return { status: 201, data: { ok: true, handover: rec, handoverToken: token } };
+  }
+
+  function listSiteHandovers(actor) {
+    const email = String(actor.email || "").trim().toLowerCase();
+    const list = (store.state.site_handovers || []).filter((h) =>
+      actor.role === "super_admin" || h.partner_org_id === actor.org_id || h.customer_email === email
+    );
+    return { status: 200, data: { ok: true, handovers: list } };
+  }
+
+  function acceptSiteHandover(actor, { handoverId = "", handoverToken = "", approveMaintenanceGrant = true } = {}, ip = "") {
+    if (!actor || actor.role === "viewer") return { status: 403, error: "Customer account required to accept handover." };
+    const tokHash = handoverToken ? sha256Hex(String(handoverToken).trim()) : "";
+    const h = (store.state.site_handovers || []).find((x) => (handoverId && x.id === handoverId) || (tokHash && x.handover_token_hash === tokHash));
+    if (!h) return { status: 404, error: "Handover invitation not found." };
+    if (h.status !== "pending") return { status: 409, error: `Handover already ${h.status}.` };
+    if (Date.parse(h.expires_at) <= Date.now()) {
+      h.status = "expired";
+      store.markDirty("site_handovers");
+      return { status: 410, error: "Handover invitation expired." };
+    }
+    if (String(actor.email || "").toLowerCase() !== h.customer_email && !tokHash) {
+      return { status: 403, error: "Handover was addressed to another customer email." };
+    }
+    const nowIso = new Date().toISOString();
+    const transferred = [];
+    for (const did of h.device_ids_json || []) {
+      const dev = store.state.devices.find((d) => d.id === did);
+      if (!dev) continue;
+      dev.org_id = actor.org_id;
+      dev.telemetry_json = {
+        ...(dev.telemetry_json || {}),
+        claim_status: "claimed",
+        claimed_by_user_id: actor.id,
+        claimed_by_email: actor.email,
+        claimed_by_name: actor.full_name,
+        claimed_at: nowIso,
+      };
+      const lic = store.state.licenses.find((l) => l.device_id === dev.id && l.license_mode === "online_jwt");
+      if (lic) lic.org_id = actor.org_id;
+      transferred.push(dev.device_uid);
+    }
+    let grant = null;
+    if (approveMaintenanceGrant && h.requested_grant_scope && h.requested_grant_hours > 0 && h.partner_org_id !== actor.org_id) {
+      const pOrg = store.state.organizations.find((o) => o.id === h.partner_org_id && o.org_type === "partner");
+      if (pOrg) {
+        grant = {
+          id: crypto.randomUUID(),
+          customer_org_id: actor.org_id,
+          partner_org_id: h.partner_org_id,
+          scope: h.requested_grant_scope,
+          expires_at: new Date(Date.now() + h.requested_grant_hours * 3600_000).toISOString(),
+          revoked_at: null,
+          approved_by: actor.id,
+          created_at: nowIso,
+        };
+        store.state.partner_support_grants.push(grant);
+        store.markDirty("partner_support_grants");
+      }
+    }
+    h.status = "accepted";
+    h.accepted_by_user_id = actor.id;
+    h.responded_at = nowIso;
+    store.markDirty("devices");
+    store.markDirty("licenses");
+    store.markDirty("site_handovers");
+    appendAuditEntry(store, { orgId: actor.org_id, actorUserId: actor.id, actorEmail: actor.email, actorIp: ip, action: "site_handover_accept", targetRef: transferred.join(","), outcome: "success", details: { partnerGrantCreated: Boolean(grant) } });
+    return { status: 200, data: { ok: true, transferredDevices: transferred, partnerGrant: grant } };
+  }
+
+  function transferDeviceOwnership(actor, { deviceUid = "", targetEmail = "", verificationCode = "" } = {}, ip = "") {
+    const dev = store.state.devices.find((d) => d.device_uid === normalizeUid(deviceUid));
+    if (!dev) return { status: 404, error: "Device not found." };
+    if (!store.hasDirectOrgOwnership(actor, dev.org_id) || !["super_admin", "org_owner"].includes(actor.role)) {
+      return { status: 403, error: "Only the device owner or super_admin can transfer ownership." };
+    }
+    const cleanEmail = String(targetEmail || "").trim().toLowerCase();
+    const targetUser = store.state.portal_users.find((u) => u.email === cleanEmail && u.status === "active");
+    if (!targetUser) return { status: 404, error: "Target user account not found." };
+    const expectedHash = dev.telemetry_json?.claim_code_hash || dev.stream_enc_hash || "";
+    if (expectedHash && actor.role !== "super_admin") {
+      if (!verificationCode || !timingSafeEqualStr(sha256Hex(String(verificationCode).trim()), expectedHash)) {
+        return { status: 403, error: "Invalid Device Verification Code." };
+      }
+    }
+    const nowIso = new Date().toISOString();
+    dev.org_id = targetUser.org_id;
+    dev.telemetry_json = {
+      ...(dev.telemetry_json || {}),
+      claim_status: "claimed",
+      claimed_by_user_id: targetUser.id,
+      claimed_by_email: targetUser.email,
+      claimed_by_name: targetUser.full_name,
+      claimed_at: nowIso,
+    };
+    const lic = store.state.licenses.find((l) => l.device_id === dev.id && l.license_mode === "online_jwt");
+    if (lic) lic.org_id = targetUser.org_id;
+    for (const ur of store.state.unbind_requests || []) {
+      if (ur.device_id === dev.id && ur.status === "pending") ur.org_id = targetUser.org_id;
+    }
+    store.markDirty("devices");
+    store.markDirty("licenses");
+    store.markDirty("unbind_requests");
+    appendAuditEntry(store, { orgId: dev.org_id, actorUserId: actor.id, actorEmail: actor.email, actorIp: ip, action: "device_ownership_transfer", targetRef: `${dev.device_uid}->${targetUser.email}`, outcome: "success" });
+    return { status: 200, data: { ok: true, device_uid: dev.device_uid, newOwnerEmail: targetUser.email } };
+  }
+
+  function createUnbindRequest(actor, { deviceUid = "", reason = "" } = {}, ip = "") {
+    const dev = store.state.devices.find((d) => d.device_uid === normalizeUid(deviceUid));
+    if (!dev || (dev.telemetry_json?.claim_status || "claimed") === "unclaimed") {
+      return { status: 404, error: "Bound device not found." };
+    }
+    const reqRec = {
+      id: crypto.randomUUID(),
+      org_id: dev.org_id,
+      device_id: dev.id,
+      device_uid: dev.device_uid,
+      requester_user_id: actor.id,
+      requester_email: actor.email,
+      reason: String(reason || "Requested unbind to re-claim").trim().slice(0, 300),
+      status: "pending",
+      resolved_by: null,
+      resolved_at: null,
+      expires_at: new Date(Date.now() + 72 * 3600_000).toISOString(),
+      created_at: new Date().toISOString(),
+    };
+    if (!Array.isArray(store.state.unbind_requests)) store.state.unbind_requests = [];
+    store.state.unbind_requests.unshift(reqRec);
+    store.markDirty("unbind_requests");
+    appendAuditEntry(store, { orgId: dev.org_id, actorUserId: actor.id, actorEmail: actor.email, actorIp: ip, action: "unbind_request_create", targetRef: dev.device_uid, outcome: "success" });
+    return { status: 201, data: { ok: true, request: reqRec } };
+  }
+
+  function listUnbindRequests(actor) {
+    const list = (store.state.unbind_requests || []).filter((r) =>
+      actor.role === "super_admin" || store.hasDirectOrgOwnership(actor, r.org_id) || r.requester_user_id === actor.id
+    );
+    return { status: 200, data: { ok: true, requests: list } };
+  }
+
+  function resolveUnbindRequest(actor, reqId, { action = "approve" } = {}, ip = "") {
+    const rec = (store.state.unbind_requests || []).find((r) => r.id === reqId);
+    if (!rec) return { status: 404, error: "Unbind request not found." };
+    const dev = store.state.devices.find((d) => d.id === rec.device_id);
+    const liveOrgId = dev?.org_id || rec.org_id;
+    if (!store.hasDirectOrgOwnership(actor, liveOrgId) || !["super_admin", "org_owner"].includes(actor.role)) {
+      return { status: 403, error: "Only the current owner or super_admin can resolve unbind requests." };
+    }
+    if (rec.status !== "pending") return { status: 409, error: `Request already ${rec.status}.` };
+    rec.resolved_by = actor.id;
+    rec.resolved_at = new Date().toISOString();
+    if (action !== "approve") {
+      rec.status = "rejected";
+      store.markDirty("unbind_requests");
+      return { status: 200, data: { ok: true, request: rec } };
+    }
+    rec.status = "approved";
+    store.markDirty("unbind_requests");
+    const ub = unbindDevice({ device_uid: rec.device_uid }, actor, ip);
+    return { status: ub.status, data: { ok: ub.status === 200, request: rec, unbind: ub.data } };
+  }
+
   function unbindDevice({ device_uid, hardware_id = "" }, actor = null, ip = "") {
     const devUid = normalizeUid(device_uid);
     const dev = store.state.devices.find((d) => d.device_uid === devUid);
@@ -2077,6 +2273,13 @@ export function createDeviceFleetService({ store, licensing, secrets = null, mai
     listMobileDevices,
     listPendingEmailMatchedDevices,
     claimOrPairDeviceForUser,
+    createSiteHandover,
+    listSiteHandovers,
+    acceptSiteHandover,
+    transferDeviceOwnership,
+    createUnbindRequest,
+    listUnbindRequests,
+    resolveUnbindRequest,
     unbindDevice,
     verifyMobileDeviceSession,
   };
