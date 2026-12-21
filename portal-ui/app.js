@@ -2884,10 +2884,15 @@ async function refreshBillingConsole() {
     if ($("cfgSmtpFromEmail")) $("cfgSmtpFromEmail").value = c.smtpFromEmail || "";
     if ($("cfgEnableExpiry")) $("cfgEnableExpiry").checked = c.enableExpiryReminders !== false;
     if ($("cfgEnableHealthAlerts")) $("cfgEnableHealthAlerts").checked = c.enableHealthAlerts !== false;
+    if ($("cfgEnableRecoveryAlerts")) $("cfgEnableRecoveryAlerts").checked = c.enableRecoveryAlerts !== false;
     if ($("cfgOfflineMinutes")) $("cfgOfflineMinutes").value = String(c.offlineAlertMinutes || 15);
     if ($("cfgAlertEmailTo")) $("cfgAlertEmailTo").value = c.alertEmailTo || "";
     if ($("cfgDiskAlertPct")) $("cfgDiskAlertPct").value = String(c.diskAlertPct || 90);
     if ($("cfgCpuAlertPct")) $("cfgCpuAlertPct").value = String(c.cpuAlertPct || 95);
+    if ($("cfgTgChatId")) $("cfgTgChatId").value = c.telegramChatId || "";
+    if ($("tgTokenStatus")) $("tgTokenStatus").textContent = c.hasTelegramToken ? "(Saved)" : "(Not set)";
+    if ($("cfgWebhookUrl")) $("cfgWebhookUrl").value = c.webhookUrl || "";
+    if ($("whSecretStatus")) $("whSecretStatus").textContent = c.hasWebhookSecret ? "(Saved)" : "(Not set)";
     if ($("webhookRzpUrl")) $("webhookRzpUrl").value = `${window.location.origin}/api/public/billing/webhook/razorpay`;
     if ($("webhookStripeUrl")) $("webhookStripeUrl").value = `${window.location.origin}/api/public/billing/webhook/stripe`;
     $("cfgCompanyName").value = c.companyName || "";
@@ -3249,6 +3254,27 @@ $("provisionHardwareForm")?.addEventListener("submit", async (e) => {
   }
 });
 
+$("exportFleetCsvBtn")?.addEventListener("click", async () => {
+  try {
+    const hdrs = state.token ? { Authorization: `Bearer ${state.token}` } : {};
+    if (state.actingOrgId) hdrs["X-Acting-Org-Id"] = state.actingOrgId;
+    const res = await fetch("/api/v1/devices/export.csv", { headers: hdrs, credentials: "same-origin" });
+    if (!res.ok) throw new Error(`Export failed (${res.status})`);
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "vigil-devices-fleet.csv";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    showToast("Fleet CSV exported", "ok");
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+});
+
 $("copyLandingUrlBtn")?.addEventListener("click", () => {
   const url = `${window.location.origin}/activate`;
   navigator.clipboard?.writeText(url);
@@ -3284,10 +3310,15 @@ $("billingConfigForm")?.addEventListener("submit", async (e) => {
         smtpFromEmail: $("cfgSmtpFromEmail")?.value.trim() || "",
         enableExpiryReminders: $("cfgEnableExpiry") ? $("cfgEnableExpiry").checked : true,
         enableHealthAlerts: $("cfgEnableHealthAlerts") ? $("cfgEnableHealthAlerts").checked : true,
+        enableRecoveryAlerts: $("cfgEnableRecoveryAlerts") ? $("cfgEnableRecoveryAlerts").checked : true,
         offlineAlertMinutes: Number($("cfgOfflineMinutes")?.value || 15),
         alertEmailTo: $("cfgAlertEmailTo")?.value.trim() || "",
         diskAlertPct: Number($("cfgDiskAlertPct")?.value || 90),
         cpuAlertPct: Number($("cfgCpuAlertPct")?.value || 95),
+        telegramChatId: $("cfgTgChatId")?.value.trim() || "",
+        telegramBotToken: $("cfgTgBotToken")?.value.trim() || "",
+        webhookUrl: $("cfgWebhookUrl")?.value.trim() || "",
+        webhookSecret: $("cfgWebhookSecret")?.value.trim() || "",
         companyName: $("cfgCompanyName").value.trim(),
         supportEmail: $("cfgSupportEmail").value.trim(),
         supportPhone: $("cfgSupportPhone").value.trim(),
@@ -3308,6 +3339,8 @@ $("billingConfigForm")?.addEventListener("submit", async (e) => {
     $("cfgRzpWebhook").value = "";
     $("cfgStripeSecret").value = "";
     $("cfgStripeWebhook").value = "";
+    if ($("cfgTgBotToken")) $("cfgTgBotToken").value = "";
+    if ($("cfgWebhookSecret")) $("cfgWebhookSecret").value = "";
     if ($("cfgSmtpPass")) $("cfgSmtpPass").value = "";
     msgEl.className = "ok-text";
     msgEl.textContent = "Gateway, tax, and SMTP configuration saved.";

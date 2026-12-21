@@ -454,6 +454,7 @@
             <button type="button" class="btn secondary sm" data-open-modal="modalRegisterDevice">+ Register Device</button>
             <button type="button" class="btn secondary sm" data-open-modal="modalMintClaim">Mint Claim Code</button>
             <button type="button" class="btn secondary sm" data-open-modal="modalCreateSite">+ Add Site</button>
+            <button type="button" id="exportFleetCsvBtn" class="btn secondary sm">Export CSV</button>
           </div>
         </div>
 
@@ -855,6 +856,7 @@
                   <h3>Automated Expiry Reminders &amp; NVR Health Alerts</h3>
                   <label class="check-row"><input type="checkbox" name="enableExpiryReminders" id="cfgEnableExpiry" checked /> Send automated license expiry warnings (30d / 7d / 1d before expiry)</label>
                   <label class="check-row"><input type="checkbox" name="enableHealthAlerts" id="cfgEnableHealthAlerts" checked /> Send proactive offline NVR &amp; storage/CPU health alerts</label>
+                  <label class="check-row"><input type="checkbox" name="enableRecoveryAlerts" id="cfgEnableRecoveryAlerts" checked /> Send "Back Online" recovery alerts when offline NVR reconnects</label>
                   <div class="grid-2">
                     <label>Offline Alert After (Minutes) <input name="offlineAlertMinutes" id="cfgOfflineMinutes" type="number" min="1" max="1440" value="15" /></label>
                     <label>Ops Alert Email Override <input name="alertEmailTo" id="cfgAlertEmailTo" type="email" placeholder="noc@company.com (optional)" /></label>
@@ -862,6 +864,16 @@
                   <div class="grid-2">
                     <label>Disk Usage Alert Threshold (%) <input name="diskAlertPct" id="cfgDiskAlertPct" type="number" min="50" max="100" value="90" /></label>
                     <label>CPU Usage Alert Threshold (%) <input name="cpuAlertPct" id="cfgCpuAlertPct" type="number" min="50" max="100" value="95" /></label>
+                  </div>
+                  <hr />
+                  <strong>Telegram Bot &amp; Signed Webhook Channels</strong>
+                  <div class="grid-2">
+                    <label>Telegram Bot Token <span id="tgTokenStatus" class="small"></span> <input name="telegramBotToken" id="cfgTgBotToken" type="password" placeholder="Leave blank to keep existing" /></label>
+                    <label>Telegram Chat ID <input name="telegramChatId" id="cfgTgChatId" placeholder="-1001234567890" /></label>
+                  </div>
+                  <div class="grid-2">
+                    <label>Outbound Webhook URL <input name="webhookUrl" id="cfgWebhookUrl" type="url" placeholder="https://hooks.your-noc.com/vigil" /></label>
+                    <label>Webhook HMAC Secret <span id="whSecretStatus" class="small"></span> <input name="webhookSecret" id="cfgWebhookSecret" type="password" placeholder="Leave blank to keep existing" /></label>
                   </div>
                   <hr />
                   <div class="row-gap" style="justify-content:space-between;">
@@ -1799,6 +1811,6 @@
 
   <div id="toastBanner" class="toast hidden" role="status" aria-live="polite"></div>
 
-  <script type="module" src="/app.js?v=20261221b"></script>
+  <script type="module" src="/app.js?v=20261221c"></script>
 </body>
 </html>
