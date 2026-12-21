@@ -26,9 +26,12 @@ const SECRET_KEY_RE = /(password|secret|passkey|privatekey|apikey|webhooktoken|b
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 function extractReportedOwnerContact(body = {}) {
-  const rawOwner = String(body.owner_email || body.ownerEmail || "").trim().toLowerCase().slice(0, 128);
+  const hasOwnerEmail = Object.prototype.hasOwnProperty.call(body, "owner_email") || Object.prototype.hasOwnProperty.call(body, "ownerEmail");
+  const hasOwnerPhone = Object.prototype.hasOwnProperty.call(body, "owner_phone") || Object.prototype.hasOwnProperty.call(body, "ownerPhone");
+  const hasRegisteredEmails = Object.prototype.hasOwnProperty.call(body, "registered_emails") || Object.prototype.hasOwnProperty.call(body, "registeredEmails");
+  const rawOwner = String(body.owner_email ?? body.ownerEmail ?? "").trim().toLowerCase().slice(0, 128);
   const ownerEmail = rawOwner && EMAIL_RE.test(rawOwner) ? rawOwner : "";
-  const rawPhone = String(body.owner_phone || body.ownerPhone || "").trim().slice(0, 24);
+  const rawPhone = String(body.owner_phone ?? body.ownerPhone ?? "").trim().slice(0, 24);
   const phoneDigits = rawPhone.replace(/\D/g, "");
   const ownerPhone = rawPhone && /^[+\d\s()-]+$/.test(rawPhone) && phoneDigits.length >= 7 && phoneDigits.length <= 15
     ? rawPhone
@@ -43,10 +46,33 @@ function extractReportedOwnerContact(body = {}) {
   )];
   if (ownerEmail && !cleanEmails.includes(ownerEmail)) cleanEmails.unshift(ownerEmail);
   return {
+    hasOwnerEmail,
+    hasOwnerPhone,
+    hasRegisteredEmails,
     ownerEmail,
     ownerPhone,
     registeredEmails: cleanEmails.slice(0, 20),
   };
+}
+
+function applyReportedOwnerContact(telemetry, body = {}) {
+  const next = { ...(telemetry || {}) };
+  const contact = extractReportedOwnerContact(body);
+  if (contact.hasOwnerEmail) {
+    if (contact.ownerEmail) next.nvr_owner_email = contact.ownerEmail;
+    else delete next.nvr_owner_email;
+  }
+  if (contact.hasOwnerPhone) {
+    if (contact.ownerPhone) next.nvr_owner_phone = contact.ownerPhone;
+    else delete next.nvr_owner_phone;
+  }
+  if (contact.hasRegisteredEmails) {
+    if (contact.registeredEmails.length) next.nvr_registered_emails = contact.registeredEmails;
+    else delete next.nvr_registered_emails;
+  }
+  if (body.nvr_commit) next.nvr_commit = String(body.nvr_commit).trim().slice(0, 40);
+  if (body.nvr_channel) next.nvr_channel = String(body.nvr_channel).trim().slice(0, 32);
+  return next;
 }
 const RESET_COOLDOWN_MS = 60_000;
 const RESET_WINDOW_MS = 3600_000;
@@ -327,6 +353,8 @@ export function createDeviceFleetService({ store, licensing, secrets = null, mai
       reported_owner_email: String(t.nvr_owner_email || ""),
       reported_owner_phone: String(t.nvr_owner_phone || ""),
       reported_registered_emails: Array.isArray(t.nvr_registered_emails) ? t.nvr_registered_emails : [],
+      nvr_commit: String(t.nvr_commit || ""),
+      nvr_channel: String(t.nvr_channel || ""),
     };
   }
 
@@ -609,19 +637,22 @@ export function createDeviceFleetService({ store, licensing, secrets = null, mai
       || null;
 
     let toEmail = "";
-    const reportedEmails = Array.isArray(dev.telemetry_json?.nvr_registered_emails)
-      ? dev.telemetry_json.nvr_registered_emails.map((e) => String(e || "").trim().toLowerCase()).filter(Boolean)
-      : [];
-    const reportedOwner = String(dev.telemetry_json?.nvr_owner_email || "").trim().toLowerCase();
-    const ownerEmail = String(
+    const isUnclaimed = (dev.telemetry_json?.claim_status || "claimed") === "unclaimed";
+    const verifiedOwnerEmail = String(
       ownerUser?.email ||
       claimerEmail ||
       dev.telemetry_json?.billing_customer_email ||
       dev.telemetry_json?.customer_email ||
-      reportedOwner ||
-      reportedEmails[0] ||
       ""
     ).trim().toLowerCase();
+    // Security invariant: once claimed, NVR-reported emails NEVER override a verified portal owner email.
+    const reportedEmails = (isUnclaimed || !verifiedOwnerEmail) && Array.isArray(dev.telemetry_json?.nvr_registered_emails)
+      ? dev.telemetry_json.nvr_registered_emails.map((e) => String(e || "").trim().toLowerCase()).filter(Boolean)
+      : [];
+    const reportedOwner = (isUnclaimed || !verifiedOwnerEmail)
+      ? String(dev.telemetry_json?.nvr_owner_email || "").trim().toLowerCase()
+      : "";
+    const ownerEmail = verifiedOwnerEmail || reportedOwner || reportedEmails[0] || "";
     if (reqEmail && EMAIL_RE.test(reqEmail)) {
       const allowedOrgUser = portalUsers.some(
         (u) => u.org_id === dev.org_id && u.status === "active" && String(u.email || "").toLowerCase() === reqEmail
@@ -630,7 +661,7 @@ export function createDeviceFleetService({ store, licensing, secrets = null, mai
         ownerEmail,
         String(dev.telemetry_json?.billing_customer_email || "").trim().toLowerCase(),
         String(dev.telemetry_json?.customer_email || "").trim().toLowerCase(),
-        reportedOwner,
+        ...(reportedOwner ? [reportedOwner] : []),
         ...reportedEmails,
       ].filter(Boolean).includes(reqEmail);
       if (allowedOrgUser || allowedKnownEmail) {
@@ -1145,7 +1176,6 @@ export function createDeviceFleetService({ store, licensing, secrets = null, mai
 
     const platformOrg = getPlatformOrg();
     const compactCams = compactCamerasList(body.cameras);
-    const contact = extractReportedOwnerContact(body);
 
     if (!dev) {
       dev = {
@@ -1166,7 +1196,7 @@ export function createDeviceFleetService({ store, licensing, secrets = null, mai
         vpn_ip: String(body.vpn_ip || ""),
         web_port: Number(body.web_port || 3443),
         last_heartbeat_at: new Date().toISOString(),
-        telemetry_json: {
+        telemetry_json: applyReportedOwnerContact({
           claim_status: "unclaimed",
           claim_code_hash: vCode ? sha256Hex(vCode) : "",
           auto_registered: true,
@@ -1190,10 +1220,7 @@ export function createDeviceFleetService({ store, licensing, secrets = null, mai
                 non_commercial: false,
               }),
           ...(compactCams ? { cached_cameras: compactCams } : {}),
-          ...(contact.ownerEmail ? { nvr_owner_email: contact.ownerEmail } : {}),
-          ...(contact.ownerPhone ? { nvr_owner_phone: contact.ownerPhone } : {}),
-          ...(contact.registeredEmails.length ? { nvr_registered_emails: contact.registeredEmails } : {}),
-        },
+        }, body),
         created_at: new Date().toISOString(),
       };
       store.state.devices.push(dev);
@@ -1209,7 +1236,7 @@ export function createDeviceFleetService({ store, licensing, secrets = null, mai
       dev.web_port = Number(body.web_port || dev.web_port || 3443);
       if (body.nvr_version) dev.firmware_version = String(body.nvr_version);
       dev.last_heartbeat_at = new Date().toISOString();
-      dev.telemetry_json = {
+      dev.telemetry_json = applyReportedOwnerContact({
         ...(dev.telemetry_json || {}),
         scheme: "https",
         ...(vCode ? { claim_code_hash: sha256Hex(vCode) } : {}),
@@ -1228,10 +1255,7 @@ export function createDeviceFleetService({ store, licensing, secrets = null, mai
             }
           : {}),
         ...(compactCams ? { cached_cameras: compactCams } : {}),
-        ...(contact.ownerEmail ? { nvr_owner_email: contact.ownerEmail } : {}),
-        ...(contact.ownerPhone ? { nvr_owner_phone: contact.ownerPhone } : {}),
-        ...(contact.registeredEmails.length ? { nvr_registered_emails: contact.registeredEmails } : {}),
-      };
+      }, body);
       store.markDirty("devices");
       if (verifiedFactoryClaim && !store.state.licenses.some((l) => l.device_id === dev.id && l.license_mode === "online_jwt")) {
         ensureOnlineLicenseForDevice(dev, null);
@@ -1298,14 +1322,13 @@ export function createDeviceFleetService({ store, licensing, secrets = null, mai
     }
     const vCode = String(body.verification_code || body.verify_code || "").trim();
     const compactCams = compactCamerasList(body.cameras);
-    const contact = extractReportedOwnerContact(body);
     dev.online = true;
     dev.last_heartbeat_at = new Date().toISOString();
     dev.lan_ip = body.lan_ip || dev.lan_ip;
     dev.vpn_ip = body.vpn_ip || dev.vpn_ip;
     if (body.web_port) dev.web_port = Number(body.web_port);
     if (body.nvr_version) dev.firmware_version = String(body.nvr_version);
-    dev.telemetry_json = {
+    dev.telemetry_json = applyReportedOwnerContact({
       ...(dev.telemetry_json || {}),
       online_cameras: Number(body.online_cameras || 0),
       total_cameras: Number(body.total_cameras || 0),
@@ -1320,16 +1343,13 @@ export function createDeviceFleetService({ store, licensing, secrets = null, mai
       ...(body.tls_fingerprint ? { tls_fingerprint: String(body.tls_fingerprint).slice(0, 128) } : {}),
       ...(Array.isArray(body.lan_ips) ? { lan_ips: body.lan_ips.map((x) => String(x || "").trim()).filter(Boolean).slice(0, 12) } : {}),
       ...(compactCams ? { cached_cameras: compactCams } : {}),
-      ...(contact.ownerEmail ? { nvr_owner_email: contact.ownerEmail } : {}),
-      ...(contact.ownerPhone ? { nvr_owner_phone: contact.ownerPhone } : {}),
-      ...(contact.registeredEmails.length ? { nvr_registered_emails: contact.registeredEmails } : {}),
       ...(isPlainObject(body.settings)
         ? {
             last_settings: scrubSettingsSecrets(body.settings),
             settings_updated_at: new Date().toISOString(),
           }
         : {}),
-    };
+    }, body);
     const isClaimed = dev.telemetry_json?.claim_status !== "unclaimed";
     const lic = store.state.licenses.find((l) => l.device_id === dev.id && l.license_mode === "online_jwt") || null;
     const hasLicense = Boolean(isClaimed || lic);

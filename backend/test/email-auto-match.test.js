@@ -148,6 +148,58 @@ test("Email-matched NVR appears in mobile pending_devices without leaking privat
     assert.equal(list2.json.devices.length, 1);
     assert.equal(list2.json.devices[0].device_uid, "VGL-EMAIL01");
     assert.equal(list2.json.pending_devices.length, 0);
+
+    // 5. Security invariant: once claimed, reported nvr_owner_email CANNOT hijack OTP delivery
+    const hbSpoof = await reqJson(`${base}/api/nvr/heartbeat`, {
+      method: "POST",
+      body: {
+        device_uid: "VGL-EMAIL01",
+        hardware_id: hwId,
+        nvr_commit: "e04473f",
+        nvr_channel: "windows",
+        owner_email: "attacker@evil.test",
+        registered_emails: ["attacker@evil.test"],
+      },
+    });
+    assert.equal(hbSpoof.status, 200);
+    const sanAfter = app.services.deviceFleet.sanitizeDevice(
+      app.services.store.state.devices.find((d) => d.device_uid === "VGL-EMAIL01"),
+    );
+    assert.equal(sanAfter.nvr_commit, "e04473f");
+    assert.equal(sanAfter.nvr_channel, "windows");
+    assert.equal(sanAfter.reported_owner_email, "attacker@evil.test");
+
+    // Wait-free check: call OTP with spoofed recovery_email -> must still go ONLY to verified owner@shop.in
+    const beforeCount = sentEmails.length;
+    // Clear cooldown map entry by using distinct username
+    const fpClaimed = await reqJson(`${base}/api/nvr/device/forgot-password`, {
+      method: "POST",
+      body: {
+        device_uid: "VGL-EMAIL01",
+        hardware_id: hwId,
+        verification_code: "VERIFY99",
+        username: "operator1",
+        recovery_email: "attacker@evil.test",
+      },
+    });
+    assert.equal(fpClaimed.status, 200);
+    assert.equal(sentEmails.length, beforeCount + 1);
+    assert.equal(sentEmails[sentEmails.length - 1].to, "owner@shop.in");
+
+    // 6. Presence-based contact clearing: omitting preserves, explicit empty string/array clears!
+    await reqJson(`${base}/api/nvr/heartbeat`, { method: "POST", body: { device_uid: "VGL-EMAIL01", hardware_id: hwId } });
+    assert.equal(
+      app.services.store.state.devices.find((d) => d.device_uid === "VGL-EMAIL01").telemetry_json.nvr_owner_email,
+      "attacker@evil.test",
+    );
+    await reqJson(`${base}/api/nvr/heartbeat`, {
+      method: "POST",
+      body: { device_uid: "VGL-EMAIL01", hardware_id: hwId, owner_email: "", owner_phone: "", registered_emails: [] },
+    });
+    const clearedTel = app.services.store.state.devices.find((d) => d.device_uid === "VGL-EMAIL01").telemetry_json;
+    assert.equal("nvr_owner_email" in clearedTel, false);
+    assert.equal("nvr_owner_phone" in clearedTel, false);
+    assert.equal("nvr_registered_emails" in clearedTel, false);
   } finally {
     await app.stop();
     if (origBootstrap === undefined) delete process.env.VIGIL_AUTO_BOOTSTRAP;
