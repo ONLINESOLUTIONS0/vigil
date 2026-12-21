@@ -629,3 +629,18 @@ CREATE TABLE IF NOT EXISTS hardware_migrations (
     resolved_at     DATETIME(3) NULL,
     INDEX idx_hwmig_org (org_id, status)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 10. MOBILE INSTANT PUSH TOKENS (FCM / APNs / WebPush)
+CREATE TABLE IF NOT EXISTS push_tokens (
+    id           CHAR(36) PRIMARY KEY,
+    user_id      CHAR(36) NOT NULL,
+    org_id       CHAR(36) NOT NULL,
+    platform     ENUM('android', 'ios', 'web') NOT NULL DEFAULT 'android',
+    token        VARCHAR(512) NOT NULL UNIQUE,
+    device_label VARCHAR(80) NOT NULL DEFAULT '',
+    prefs_json   JSON NOT NULL,
+    last_seen_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    revoked_at   DATETIME(3) NULL,
+    created_at   DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    INDEX idx_push_user (user_id, revoked_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

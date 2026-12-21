@@ -17,12 +17,13 @@ import { createBillingService } from "./modules/licensing/billing-service.js";
 import { createLicensingService, isLicenseEffectiveActive } from "./modules/licensing/licensing-service.js";
 import { createMailerService } from "./modules/notifications/mailer-service.js";
 import { createNotificationMonitorService } from "./modules/notifications/monitor-service.js";
+import { createPushService } from "./modules/notifications/push-service.js";
 import { createArtemisOpenApiGateway } from "./modules/openapi/artemis-gateway.js";
 import { createP2pService } from "./modules/p2p/p2p-service.js";
 import { createMeshBridge } from "./modules/p2p/mesh-bridge.js";
 import { appendAuditEntry, verifyAuditChain } from "./security/audit-chain.js";
 import { createCryptoVault } from "./security/crypto-vault.js";
-import { buildSecurityHeaders, createRateLimiter, getClientIp, isSameOriginRequest } from "./security/http-security.js";
+import { buildSecurityHeaders, createRateLimiter, getClientIp, isSameOriginRequest, neutralizeCsvCell } from "./security/http-security.js";
 import { exportRsaJwk, signEd25519Data } from "./security/jwt-authority.js";
 import { loadPortalSecrets } from "./security/secrets-manager.js";
 
@@ -149,6 +150,8 @@ export async function createVigilPortalApp({
   enableGateways = true,
   sendOtpHook = null,
   mailerTransportHook = null,
+  pushFcmSender = null,
+  pushFetchImpl = globalThis.fetch,
 } = {}) {
   const secrets = loadPortalSecrets({ dataDir, autoBootstrap: process.env.VIGIL_AUTO_BOOTSTRAP === "1" || process.env.NODE_ENV !== "production" });
   const vault = createCryptoVault(secrets.masterKey);
@@ -179,7 +182,8 @@ export async function createVigilPortalApp({
     mailer,
     onDeviceEvent: (uid, ev) => p2p?.pushEventToNvr(uid, ev),
   });
-  const monitor = createNotificationMonitorService({ store, mailer });
+  const pushService = createPushService({ store, fetchImpl: pushFetchImpl, fcmSender: pushFcmSender });
+  const monitor = createNotificationMonitorService({ store, mailer, pushService });
 
   let accessControl;
   const isupGateway = createIsup5Gateway({
@@ -204,6 +208,7 @@ export async function createVigilPortalApp({
       store.state.acs_attendance_events.unshift(ev);
       store.markDirty("acs_attendance_events");
       accessControl?.evaluateLinkageRules(dev.org_id, dev.id, ev);
+      pushService.dispatchDeviceAlert(dev, { eventType: payload.event_category === "vdp_call" ? "vdp_ring" : "motion", title: `Vigil ${payload.event_category || "Alarm"}`, body: `${dev.telemetry_json?.site_name || dev.device_uid}` }).catch(() => {});
     },
   });
 
@@ -1025,6 +1030,28 @@ export async function createVigilPortalApp({
       }
 
       // Legacy hardened NVR/VMS & Hikvision Auto-Bind compatibility routes (/api/nvr/*)
+      // Dual-mode HMAC verification: enforced whenever VIGIL_ENFORCE_DEVICE_HMAC=1 or device has rotated device_hmac_secret_enc.
+      function verifyDeviceHmacIfConfigured(req, rawPayloadStr, devUidRaw) {
+        const uid = String(devUidRaw || "").trim().toUpperCase();
+        const dev = uid ? store.state.devices.find((d) => d.device_uid === uid) : null;
+        if (!dev) return { ok: true };
+        const encSecret = dev.telemetry_json?.device_hmac_secret_enc || "";
+        const mustVerify = process.env.VIGIL_ENFORCE_DEVICE_HMAC === "1" || Boolean(encSecret);
+        if (!mustVerify) return { ok: true };
+        const sig = String(req.headers["x-vigil-device-sig"] || "").trim();
+        const tsStr = String(req.headers["x-vigil-timestamp"] || "").trim();
+        const tsSec = Number(tsStr);
+        if (!encSecret || !sig || !Number.isFinite(tsSec) || Math.abs(Math.floor(Date.now() / 1000) - tsSec) > 300) {
+          return { ok: false, error: "Valid X-Vigil-Device-Sig and X-Vigil-Timestamp (<=300s) required." };
+        }
+        const secret = vault.decryptSecret(encSecret);
+        const expected = crypto.createHmac("sha256", secret).update(`${tsStr}.${rawPayloadStr}`).digest("hex");
+        if (!timingSafeKeyMatch(sig, expected)) {
+          return { ok: false, error: "Device HMAC signature verification failed." };
+        }
+        return { ok: true };
+      }
+
       if (req.method === "POST" && pathname === "/api/nvr/activate") {
         const rl = authRateLimit(ip);
         if (!rl.allowed) return sendJson(req, res, 429, { detail: "Too many activation attempts. Try again shortly." });
@@ -1036,6 +1063,8 @@ export async function createVigilPortalApp({
         return sendJson(req, res, r.status, r.status === 200 ? r.data : { detail: r.error, error: r.error });
       }
       if (req.method === "POST" && pathname === "/api/nvr/unbind") {
+        const hmacChk = verifyDeviceHmacIfConfigured(req, rawBody, body.device_uid);
+        if (!hmacChk.ok) return sendJson(req, res, 401, { detail: hmacChk.error, error: hmacChk.error });
         const r = deviceFleet.unbindDevice(body, null, ip);
         return sendJson(req, res, r.status, r.status === 200 ? r.data : { detail: r.error, error: r.error });
       }
@@ -1061,6 +1090,8 @@ export async function createVigilPortalApp({
         return sendJson(req, res, 200, { ok: true, enabled: true, ...r.data });
       }
       if (req.method === "POST" && pathname === "/api/nvr/heartbeat") {
+        const hmacChk = verifyDeviceHmacIfConfigured(req, rawBody, body.device_uid);
+        if (!hmacChk.ok) return sendJson(req, res, 401, { detail: hmacChk.error, error: hmacChk.error });
         const r = deviceFleet.heartbeatNvrCompat(body);
         return sendJson(req, res, r.status, r.status === 200 ? r.data : { detail: r.error });
       }
@@ -1122,6 +1153,8 @@ export async function createVigilPortalApp({
         return sendJson(req, res, 200, { ok: true });
       }
       if (req.method === "POST" && pathname === "/api/nvr/alerts/push") {
+        const hmacChk = verifyDeviceHmacIfConfigured(req, rawBody, body.device_uid);
+        if (!hmacChk.ok) return sendJson(req, res, 401, { detail: hmacChk.error, error: hmacChk.error });
         const dev = store.state.devices.find((d) => d.device_uid === String(body.device_uid || "").toUpperCase());
         if (!dev) return sendJson(req, res, 404, { detail: "Unknown NVR" });
         if (dev.hardware_id && dev.hardware_id !== String(body.hardware_id || "").trim()) {
@@ -1145,6 +1178,14 @@ export async function createVigilPortalApp({
         store.state.acs_attendance_events.unshift(ev);
         store.markDirty("acs_attendance_events");
         accessControl.evaluateLinkageRules(dev.org_id, dev.id, ev);
+        const banner = body.banner || {};
+        const evType = /face/i.test(banner.type || "") ? "face_match" : (/anpr|plate/i.test(banner.type || "") ? "anpr_alert" : "motion");
+        pushService.dispatchDeviceAlert(dev, {
+          eventType: evType,
+          title: `${banner.type || "NVR Alert"} · ${dev.telemetry_json?.site_name || dev.device_uid}`,
+          body: banner.message || banner.camera || "New security event",
+          data: { camera: banner.camera || "", cameraId: banner.cameraId || "" },
+        }).catch(() => {});
         return sendJson(req, res, 200, { ok: true });
       }
 
@@ -1333,6 +1374,25 @@ export async function createVigilPortalApp({
       }
 
       // Devices, Onboarding & Shares
+      if (req.method === "GET" && pathname === "/api/v1/devices/export.csv") {
+        const list = store.filterByScope(store.state.devices, actor, actingOrgHdr).map((d) =>
+          deviceFleet.sanitizeDevice(d, { isUplinkFn: p2p.isNvrUplinkConnected })
+        );
+        const header = ["Device UID", "Site Name", "Category", "Online", "Claim Status", "Owner Email", "Reported Email", "License Status", "Channels", "Expiry", "Commit", "LAN IP", "VPN IP", "CPU %", "RAM %", "Disk %"];
+        const rows = list.map((d) => [
+          d.device_uid, d.site_name, d.device_category, d.online ? "online" : "offline", d.claim_status,
+          d.owner_email, d.reported_owner_email, d.license_status, d.channel_limit, d.license_expires_at,
+          d.nvr_commit, d.lan_ip, d.vpn_ip, d.cpu_pct ?? "", d.ram_pct ?? "", d.disk_used_pct ?? "",
+        ].map((v) => neutralizeCsvCell(v)).join(","));
+        res.writeHead(200, {
+          ...buildSecurityHeaders(req),
+          "Content-Type": "text/csv; charset=utf-8",
+          "Content-Disposition": 'attachment; filename="vigil-devices-fleet.csv"',
+          "Cache-Control": "no-store",
+        });
+        res.end([header.join(","), ...rows].join("\n"));
+        return;
+      }
       if (req.method === "GET" && pathname === "/api/v1/devices") {
         const list = store.filterByScope(store.state.devices, actor, actingOrgHdr).map((d) =>
           deviceFleet.sanitizeDevice(d, { isUplinkFn: p2p.isNvrUplinkConnected })
@@ -1427,6 +1487,18 @@ export async function createVigilPortalApp({
       }
 
       // Mobile App Authenticated Control Plane Routes (/api/nvr/mobile/*)
+      if (req.method === "POST" && pathname === "/api/nvr/mobile/push-token") {
+        const r = pushService.registerToken(actor, body);
+        return sendJson(req, res, r.status, r.data || { error: r.error, detail: r.error });
+      }
+      if (req.method === "DELETE" && pathname === "/api/nvr/mobile/push-token") {
+        const r = pushService.revokeToken(actor, body.token || reqUrl.searchParams.get("token") || "");
+        return sendJson(req, res, r.status, r.data || { error: r.error, detail: r.error });
+      }
+      if (req.method === "PUT" && pathname === "/api/nvr/mobile/alert-prefs") {
+        const r = pushService.updatePrefs(actor, body);
+        return sendJson(req, res, r.status, r.data || { error: r.error, detail: r.error });
+      }
       if (req.method === "GET" && pathname === "/api/nvr/mobile/live-alerts") {
         const devMap = new Map(
           deviceFleet.listMobileDevices(actor, iam.getMobileProfile(actor), p2p.isNvrUplinkConnected).map((d) => [d.id, d])
@@ -2122,7 +2194,7 @@ export async function createVigilPortalApp({
   return {
     start,
     stop,
-    services: { store, secrets, vault, iam, licensing, billing, mailer, monitor, deviceFleet, accessControl, attendance, p2p, isupGateway, vdpSip, artemis, mysql },
+    services: { store, secrets, vault, iam, licensing, billing, mailer, pushService, monitor, deviceFleet, accessControl, attendance, p2p, isupGateway, vdpSip, artemis, mysql },
   };
 }
 

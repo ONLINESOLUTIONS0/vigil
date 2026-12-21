@@ -467,6 +467,11 @@ export function createBillingService({
           offlineAlertMinutes: Number(bs.offline_alert_minutes || 15),
           diskAlertPct: Number(bs.disk_alert_pct || 90),
           cpuAlertPct: Number(bs.cpu_alert_pct || 95),
+          telegramChatId: bs.telegram_chat_id || "",
+          hasTelegramToken: Boolean(bs.telegram_bot_token_enc),
+          webhookUrl: bs.webhook_url || "",
+          hasWebhookSecret: Boolean(bs.webhook_secret_enc),
+          enableRecoveryAlerts: bs.enable_recovery_alerts !== false,
           alertEmailTo: bs.alert_email_to || "",
           razorpayKeyId: bs.razorpay_key_id || "",
           hasRazorpaySecret: Boolean(bs.razorpay_key_secret_enc),
@@ -542,6 +547,11 @@ export function createBillingService({
     if (body.diskAlertPct !== undefined) bs.disk_alert_pct = Math.max(50, Math.min(100, Number(body.diskAlertPct || 90)));
     if (body.cpuAlertPct !== undefined) bs.cpu_alert_pct = Math.max(50, Math.min(100, Number(body.cpuAlertPct || 95)));
     if (body.alertEmailTo !== undefined) bs.alert_email_to = String(body.alertEmailTo || "").trim();
+    if (body.telegramChatId !== undefined) bs.telegram_chat_id = String(body.telegramChatId || "").trim().slice(0, 64);
+    if (body.telegramBotToken) bs.telegram_bot_token_enc = store.vault.encryptSecret(String(body.telegramBotToken).trim());
+    if (body.webhookUrl !== undefined) bs.webhook_url = String(body.webhookUrl || "").trim().slice(0, 300);
+    if (body.webhookSecret) bs.webhook_secret_enc = store.vault.encryptSecret(String(body.webhookSecret).trim());
+    if (typeof body.enableRecoveryAlerts === "boolean") bs.enable_recovery_alerts = body.enableRecoveryAlerts;
 
     if (body.razorpayKeyId !== undefined) bs.razorpay_key_id = String(body.razorpayKeyId || "").trim();
     if (body.razorpayKeySecret) bs.razorpay_key_secret_enc = store.vault.encryptSecret(String(body.razorpayKeySecret).trim());

@@ -58,6 +58,7 @@ const SYNC_ORDER = [
   "event_linkage_rules",
   "vdp_calls",
   "api_clients",
+  "push_tokens",
   "acs_attendance_events",
   "audit_logs",
   "billing_settings",
@@ -104,6 +105,19 @@ export async function createMysqlAdapter({
   async function healthCheck() {
     const [rows] = await pool.query("SELECT 1 AS ok");
     return rows?.[0]?.ok === 1;
+  }
+
+  // Wait gracefully for MySQL/MariaDB on cold VPS boot (prevents systemd boot-race exit status=1)
+  const maxBootAttempts = Math.max(1, Math.min(30, Number(process.env.MYSQL_CONNECT_RETRIES || 10)));
+  for (let attempt = 1; attempt <= maxBootAttempts; attempt++) {
+    try {
+      await healthCheck();
+      break;
+    } catch (err) {
+      if (attempt === maxBootAttempts) throw err;
+      console.warn(`[Vigil MySQL] Waiting for database (${attempt}/${maxBootAttempts}): ${err.message}`);
+      await new Promise((r) => setTimeout(r, 2000));
+    }
   }
 
   async function withTenantTx(orgId, fn) {
@@ -399,6 +413,21 @@ export async function createMysqlAdapter({
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     `);
     await pool.query(`
+      CREATE TABLE IF NOT EXISTS push_tokens (
+        id CHAR(36) PRIMARY KEY,
+        user_id CHAR(36) NOT NULL,
+        org_id CHAR(36) NOT NULL,
+        platform ENUM('android', 'ios', 'web') NOT NULL DEFAULT 'android',
+        token VARCHAR(512) NOT NULL UNIQUE,
+        device_label VARCHAR(80) NOT NULL DEFAULT '',
+        prefs_json JSON NOT NULL,
+        last_seen_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+        revoked_at DATETIME(3) NULL,
+        created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+        INDEX idx_push_user (user_id, revoked_at)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+    await pool.query(`
       CREATE TABLE IF NOT EXISTS portal_kv_settings (
         setting_key VARCHAR(64) PRIMARY KEY,
         value_json JSON NOT NULL,
@@ -446,6 +475,7 @@ export async function createMysqlAdapter({
       acs_attendance_events,
       vdp_calls,
       api_clients,
+      push_tokens,
       audit_logs,
       portal_kv_settings,
     ] = await Promise.all([
@@ -484,6 +514,7 @@ export async function createMysqlAdapter({
       q("SELECT * FROM acs_attendance_events ORDER BY id DESC LIMIT 1000"),
       q("SELECT * FROM vdp_calls ORDER BY started_at DESC LIMIT 500"),
       q("SELECT * FROM api_clients ORDER BY created_at ASC"),
+      q("SELECT * FROM push_tokens"),
       q("SELECT * FROM audit_logs ORDER BY seq_id ASC"),
       q("SELECT * FROM portal_kv_settings"),
     ]);
@@ -629,6 +660,13 @@ export async function createMysqlAdapter({
         ...r,
         scopes_json: parseJsonCol(r.scopes_json, []),
         ip_allowlist: parseJsonCol(r.ip_allowlist, []),
+        created_at: toIso(r.created_at),
+      })),
+      push_tokens: push_tokens.map((r) => ({
+        ...r,
+        prefs_json: parseJsonCol(r.prefs_json, {}),
+        last_seen_at: toIso(r.last_seen_at),
+        revoked_at: toIso(r.revoked_at),
         created_at: toIso(r.created_at),
       })),
       audit_logs: audit_logs.map((r) => ({ ...r, details_json: parseJsonCol(r.details_json, {}), created_at: toIso(r.created_at) })),
@@ -962,6 +1000,16 @@ export async function createMysqlAdapter({
           `INSERT INTO api_clients (id, org_id, app_name, app_key, app_secret_enc, scopes_json, ip_allowlist, status, created_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE status=VALUES(status)`,
           [r.id, r.org_id, r.app_name, r.app_key, r.app_secret_enc, JSON.stringify(r.scopes_json || []), JSON.stringify(r.ip_allowlist || []), r.status || "active", toMysqlDt(r.created_at)]
+        );
+      } else if (tableName === "push_tokens") {
+        await conn.execute(
+          `INSERT INTO push_tokens (id, user_id, org_id, platform, token, device_label, prefs_json, last_seen_at, revoked_at, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON DUPLICATE KEY UPDATE user_id=VALUES(user_id), org_id=VALUES(org_id), platform=VALUES(platform), device_label=VALUES(device_label), prefs_json=VALUES(prefs_json), last_seen_at=VALUES(last_seen_at), revoked_at=VALUES(revoked_at)`,
+          [
+            r.id, r.user_id, r.org_id, r.platform || "android", r.token, r.device_label || "",
+            JSON.stringify(r.prefs_json || {}), toMysqlDt(r.last_seen_at || r.created_at), toMysqlDt(r.revoked_at), toMysqlDt(r.created_at),
+          ]
         );
       } else if (tableName === "audit_logs") {
         await conn.execute(

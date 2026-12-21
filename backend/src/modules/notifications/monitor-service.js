@@ -34,7 +34,7 @@ function resolveOpsAlertEmail(store, dev = null) {
   return String(bs.smtp_from_email || cp.supportEmail || "").trim();
 }
 
-export function createNotificationMonitorService({ store, mailer }) {
+export function createNotificationMonitorService({ store, mailer, pushService = null }) {
   async function runExpiryReminderSweep({ originUrl = "", nowMs = Date.now(), actor = null, ip = "" } = {}) {
     const bs = store.state.billing_settings || {};
     if (bs.enable_expiry_reminders === false || !mailer?.isConfigured?.()) {
@@ -108,7 +108,8 @@ export function createNotificationMonitorService({ store, mailer }) {
 
   async function runHealthAlertSweep({ nowMs = Date.now(), actor = null, ip = "" } = {}) {
     const bs = store.state.billing_settings || {};
-    if (bs.enable_health_alerts === false || !mailer?.isConfigured?.()) {
+    const hasAltChannel = Boolean(pushService && (bs.telegram_chat_id || bs.webhook_url || (store.state.push_tokens || []).length));
+    if (bs.enable_health_alerts === false || (!mailer?.isConfigured?.() && !hasAltChannel)) {
       return { checked: 0, sent: 0, skipped: true };
     }
     const offlineMin = Math.max(1, Number(bs.offline_alert_minutes || 15));
@@ -143,6 +144,23 @@ export function createNotificationMonitorService({ store, mailer }) {
 
       let resourceKey = "";
       if (dev.online && !isStaleOffline) {
+        if (tel.offline_alert_sent && bs.enable_recovery_alerts !== false) {
+          const recAlert = [{ key: "recovery", title: "Device Back Online", detail: `${tel.site_name || dev.device_uid} resumed heartbeats at ${dev.last_heartbeat_at}.` }];
+          const recTo = mailer?.isConfigured?.() ? resolveOpsAlertEmail(store, dev) : "";
+          if (recTo) {
+            try { await mailer.sendDeviceHealthAlertEmail({ to: recTo, deviceUid: dev.device_uid, siteName: tel.site_name || dev.device_uid, alerts: recAlert }); } catch {}
+          }
+          if (pushService) {
+            await pushService.dispatchTelegramAlert(`✅ [Vigil] ${tel.site_name || dev.device_uid} (${dev.device_uid}) is BACK ONLINE.`);
+            await pushService.dispatchSignedWebhook({ event: "device_recovery", device_uid: dev.device_uid, site_name: tel.site_name || dev.device_uid });
+            await pushService.dispatchDeviceAlert(dev, { eventType: "recovery", title: "NVR Back Online", body: `${tel.site_name || dev.device_uid} is online again.` });
+          }
+          dev.telemetry_json = { ...(dev.telemetry_json || {}), offline_alert_sent: false, last_recovered_at: new Date(nowMs).toISOString() };
+          dirtyDev = true;
+          sent += 1;
+          sentDetails.push({ deviceUid: dev.device_uid, alerts: ["recovery"], to: recTo || "push/webhook" });
+          appendAuditEntry(store, { orgId: dev.org_id, actorUserId: actor?.id || null, actorEmail: actor?.email || "health-monitor", actorIp: ip, action: "health_recovery_sent", targetRef: dev.device_uid, outcome: "success" });
+        }
         const diskPct = Number(tel.disk_used_pct || 0);
         const cpuPct = Number(tel.cpu_pct || 0);
         const parts = [];
@@ -174,7 +192,8 @@ export function createNotificationMonitorService({ store, mailer }) {
       }
 
       if (alerts.length) {
-        const to = resolveOpsAlertEmail(store, dev);
+        let delivered = false;
+        const to = mailer?.isConfigured?.() ? resolveOpsAlertEmail(store, dev) : "";
         if (to) {
           try {
             const res = await mailer.sendDeviceHealthAlertEmail({
@@ -183,27 +202,35 @@ export function createNotificationMonitorService({ store, mailer }) {
               siteName: tel.site_name || dev.device_uid,
               alerts,
             });
-            if (res?.sent) {
-              dev.telemetry_json = {
-                ...(dev.telemetry_json || {}),
-                ...(alerts.some((a) => a.key === "offline") ? { offline_alert_sent: true } : {}),
-                ...(resourceKey ? { health_alert_key: resourceKey, health_alert_at: nowMs } : {}),
-              };
-              dirtyDev = true;
-              sent += 1;
-              sentDetails.push({ deviceUid: dev.device_uid, alerts: alerts.map((a) => a.key), to });
-              appendAuditEntry(store, {
-                orgId: dev.org_id,
-                actorUserId: actor?.id || null,
-                actorEmail: actor?.email || "health-monitor",
-                actorIp: ip,
-                action: "health_alert_sent",
-                targetRef: dev.device_uid,
-                outcome: "success",
-                details: { alerts: alerts.map((a) => a.title), to },
-              });
-            }
+            if (res?.sent) delivered = true;
           } catch {}
+        }
+        if (pushService) {
+          const summaryTxt = alerts.map((a) => `${a.title}: ${a.detail}`).join(" | ");
+          const tg = await pushService.dispatchTelegramAlert(`⚠️ [Vigil] ${tel.site_name || dev.device_uid} (${dev.device_uid}): ${summaryTxt}`);
+          const wh = await pushService.dispatchSignedWebhook({ event: "device_health_alert", device_uid: dev.device_uid, site_name: tel.site_name || dev.device_uid, alerts });
+          const ps = await pushService.dispatchDeviceAlert(dev, { eventType: "offline", title: `NVR Alert: ${tel.site_name || dev.device_uid}`, body: summaryTxt });
+          if (tg?.sent || wh?.sent || ps?.sent > 0) delivered = true;
+        }
+        if (delivered) {
+          dev.telemetry_json = {
+            ...(dev.telemetry_json || {}),
+            ...(alerts.some((a) => a.key === "offline") ? { offline_alert_sent: true } : {}),
+            ...(resourceKey ? { health_alert_key: resourceKey, health_alert_at: nowMs } : {}),
+          };
+          dirtyDev = true;
+          sent += 1;
+          sentDetails.push({ deviceUid: dev.device_uid, alerts: alerts.map((a) => a.key), to: to || "push/webhook" });
+          appendAuditEntry(store, {
+            orgId: dev.org_id,
+            actorUserId: actor?.id || null,
+            actorEmail: actor?.email || "health-monitor",
+            actorIp: ip,
+            action: "health_alert_sent",
+            targetRef: dev.device_uid,
+            outcome: "success",
+            details: { alerts: alerts.map((a) => a.title), to: to || "push/webhook" },
+          });
         }
       }
 
