@@ -470,9 +470,22 @@ export function createIamService({ store, secrets, sendOtpHook = null, mailerHoo
     return { status: 201, data: { user: sanitizeUser(user) } };
   }
 
+  const VALID_GRANT_SCOPES = new Set([
+    "health_only",
+    "config_read",
+    "config_write",
+    "firmware_ota",
+    "audit_read",
+    "live_debug",
+  ]);
+
   function createSupportGrant(actor, { partnerOrgId, scope = "config_read", hours = 4 }, ip = "") {
     if (!["org_owner", "super_admin"].includes(actor.role)) {
       return { status: 403, error: "Only customer owners can approve partner support access." };
+    }
+    const cleanScope = String(scope || "config_read").trim().toLowerCase();
+    if (!VALID_GRANT_SCOPES.has(cleanScope)) {
+      return { status: 400, error: `Invalid support grant scope '${cleanScope}'.` };
     }
     const partner = store.state.organizations.find((o) => o.id === partnerOrgId && o.org_type === "partner");
     if (!partner) return { status: 404, error: "Partner organization not found." };
@@ -480,7 +493,7 @@ export function createIamService({ store, secrets, sendOtpHook = null, mailerHoo
       id: crypto.randomUUID(),
       customer_org_id: actor.org_id,
       partner_org_id: partnerOrgId,
-      scope,
+      scope: cleanScope,
       expires_at: new Date(Date.now() + Math.max(1, Math.min(168, Number(hours || 4))) * 3600_000).toISOString(),
       revoked_at: null,
       approved_by: actor.id,
@@ -488,8 +501,46 @@ export function createIamService({ store, secrets, sendOtpHook = null, mailerHoo
     };
     store.state.partner_support_grants.push(grant);
     store.markDirty("partner_support_grants");
-    appendAuditEntry(store, { orgId: actor.org_id, actorUserId: actor.id, actorEmail: actor.email, actorIp: ip, action: "partner_grant_create", targetRef: grant.id, outcome: "success" });
+    appendAuditEntry(store, { orgId: actor.org_id, actorUserId: actor.id, actorEmail: actor.email, actorIp: ip, action: "partner_grant_create", targetRef: grant.id, outcome: "success", details: { scope: cleanScope, partnerOrgId } });
     return { status: 201, data: { grant } };
+  }
+
+  function listSupportGrants(actor, actingOrgId = "") {
+    const orgMap = new Map(store.state.organizations.map((o) => [o.id, o]));
+    const userMap = new Map(store.state.portal_users.map((u) => [u.id, u]));
+    const nowMs = Date.now();
+    const list = store.state.partner_support_grants.filter((g) => {
+      if (actor.role === "super_admin") {
+        return !actingOrgId || g.customer_org_id === actingOrgId || g.partner_org_id === actingOrgId;
+      }
+      if (actor.role === "partner_admin") {
+        return g.partner_org_id === actor.org_id;
+      }
+      return g.customer_org_id === actor.org_id;
+    }).map((g) => ({
+      ...g,
+      customer_org_name: orgMap.get(g.customer_org_id)?.name || g.customer_org_id,
+      partner_org_name: orgMap.get(g.partner_org_id)?.name || g.partner_org_id,
+      approved_by_email: userMap.get(g.approved_by)?.email || "",
+      status: g.revoked_at ? "revoked" : (Date.parse(g.expires_at) <= nowMs ? "expired" : "active"),
+    })).sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")));
+    return { status: 200, data: { ok: true, grants: list } };
+  }
+
+  function revokeSupportGrant(actor, grantId, ip = "") {
+    const grant = store.state.partner_support_grants.find((g) => g.id === grantId);
+    if (!grant) return { status: 404, error: "Partner support grant not found." };
+    const canRevoke =
+      actor.role === "super_admin" ||
+      (actor.role === "org_owner" && actor.org_id === grant.customer_org_id) ||
+      (actor.role === "partner_admin" && actor.org_id === grant.partner_org_id);
+    if (!canRevoke) return { status: 403, error: "Forbidden to revoke this partner support grant." };
+    if (!grant.revoked_at) {
+      grant.revoked_at = new Date().toISOString();
+      store.markDirty("partner_support_grants");
+      appendAuditEntry(store, { orgId: grant.customer_org_id, actorUserId: actor.id, actorEmail: actor.email, actorIp: ip, action: "partner_grant_revoke", targetRef: grant.id, outcome: "success" });
+    }
+    return { status: 200, data: { ok: true, grant } };
   }
 
   function registerMobileAccount({ email, name, fullName, password, otp, orgName }, ip = "") {
@@ -662,7 +713,7 @@ export function createIamService({ store, secrets, sendOtpHook = null, mailerHoo
     const nextSaved = Array.isArray(saved_nvrs)
       ? saved_nvrs.slice(0, 25).map((d) => ({
           device_uid: String(d?.device_uid || "").trim().toUpperCase().slice(0, 64),
-          site_name: String(d?.site_name || d?.site || "WeiLink NVR").trim().slice(0, 120),
+          site_name: String(d?.site_name || d?.site || store.state.company_profile?.brandName || "Vigil NVR").trim().slice(0, 120),
           lan_ip: String(d?.lan_ip || "").trim().slice(0, 64),
           vpn_ip: String(d?.vpn_ip || "").trim().slice(0, 64),
           web_port: Number(d?.web_port || d?.port || 3443),
@@ -700,5 +751,7 @@ export function createIamService({ store, secrets, sendOtpHook = null, mailerHoo
     createOrganization,
     createUserInOrg,
     createSupportGrant,
+    listSupportGrants,
+    revokeSupportGrant,
   };
 }

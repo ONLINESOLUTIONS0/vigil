@@ -1076,7 +1076,7 @@ export function createBillingService({
         customer_city: city,
         system_type: systemType,
         requested_channels: Number(cameraCount || 8),
-        ...(companyName && (!device.telemetry_json?.site_name || device.telemetry_json.site_name.startsWith("WeiLink NVR"))
+        ...(companyName && (!device.telemetry_json?.site_name || /^(WeiLink|ABSNet|Vigil) NVR/i.test(device.telemetry_json.site_name))
           ? { site_name: companyName.slice(0, 120) }
           : {}),
       };
@@ -1502,14 +1502,18 @@ export function createBillingService({
     if (order.hardware_id && order.hardware_id.length >= 16 && (!dev.hardware_id || dev.telemetry_json?.deployment_mode !== "non_commercial_hardware")) {
       dev.hardware_id = order.hardware_id;
     }
+    const existingLic = store.state.licenses.find((l) => l.device_id === dev.id && l.license_mode === "online_jwt") || null;
+    const preservedMode = existingLic?.deployment_mode || dev.telemetry_json?.deployment_mode || "commercial_vms";
+    const preservedBinding = existingLic?.hardware_binding || (preservedMode === "non_commercial_hardware" ? "hardware_locked" : "portable");
+    const preservedNonComm = preservedMode === "non_commercial_hardware";
     dev.telemetry_json = {
       ...(dev.telemetry_json || {}),
-      deployment_mode: "commercial_vms",
-      non_commercial: false,
+      deployment_mode: preservedMode,
+      non_commercial: preservedNonComm,
       last_paid_order_id: order.id,
       billing_customer_email: order.customer_email,
       paid_channels: Number(order.channel_count || order.entitlements_json?.vms_channels || 32),
-      ...(order.company_name && (!dev.telemetry_json?.site_name || dev.telemetry_json.site_name.startsWith("WeiLink NVR"))
+      ...(order.company_name && (!dev.telemetry_json?.site_name || /^(WeiLink|ABSNet|Vigil) NVR/i.test(dev.telemetry_json.site_name))
         ? { site_name: order.company_name.slice(0, 120) }
         : {}),
     };
@@ -1521,8 +1525,8 @@ export function createBillingService({
       planCode: order.plan_code,
       durationDays: order.duration_days,
       isLifetime: order.is_lifetime,
-      deploymentMode: "commercial_vms",
-      hardwareBinding: "portable",
+      deploymentMode: preservedMode,
+      hardwareBinding: preservedBinding,
       entitlements: order.entitlements_json,
       extendFromExisting: bs.auto_extend_from_current_expiry !== false,
       orderNumber: order.order_number,

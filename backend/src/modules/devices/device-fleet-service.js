@@ -83,6 +83,67 @@ function isPlainObject(val) {
   return Boolean(val) && typeof val === "object" && !Array.isArray(val);
 }
 
+function normalizeAllowedChannels(raw) {
+  if (!Array.isArray(raw) || raw.length === 0) return ["*"];
+  const clean = [...new Set(raw.map((c) => String(c || "").trim()).filter(Boolean))];
+  if (!clean.length || clean.includes("*")) return ["*"];
+  return clean.slice(0, 256);
+}
+
+function normalizeShareSchedule(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const start = String(raw.start || "").trim();
+  const end = String(raw.end || "").trim();
+  if (!/^\d{2}:\d{2}$/.test(start) || !/^\d{2}:\d{2}$/.test(end)) return null;
+  const rawDays = Array.isArray(raw.days) ? raw.days : [0, 1, 2, 3, 4, 5, 6];
+  const days = [...new Set(rawDays.map((d) => Number(d)).filter((d) => Number.isInteger(d) && d >= 0 && d <= 6))];
+  if (!days.length) return null;
+  const tzOffsetMin = Number.isFinite(Number(raw.tzOffsetMin)) ? Math.max(-720, Math.min(840, Math.round(Number(raw.tzOffsetMin)))) : 330;
+  return { days, start, end, tzOffsetMin };
+}
+
+export function isShareScheduleOpen(schedule, nowMs = Date.now()) {
+  const sched = normalizeShareSchedule(schedule);
+  if (!sched) return true;
+  const localMs = nowMs + sched.tzOffsetMin * 60_000;
+  const d = new Date(localMs);
+  const day = d.getUTCDay();
+  const mins = d.getUTCHours() * 60 + d.getUTCMinutes();
+  const [sh, sm] = sched.start.split(":").map(Number);
+  const [eh, em] = sched.end.split(":").map(Number);
+  const startMin = sh * 60 + sm;
+  const endMin = eh * 60 + em;
+  if (startMin === endMin) return sched.days.includes(day);
+  if (startMin < endMin) {
+    return sched.days.includes(day) && mins >= startMin && mins < endMin;
+  }
+  const prevDay = (day + 6) % 7;
+  return (sched.days.includes(day) && mins >= startMin) || (sched.days.includes(prevDay) && mins < endMin);
+}
+
+export function isShareActiveNow(shareRec, nowMs = Date.now()) {
+  if (!shareRec || shareRec.revoked_at || shareRec.paused_at) return false;
+  if (shareRec.expires_at && Date.parse(shareRec.expires_at) <= nowMs) return false;
+  return isShareScheduleOpen(shareRec.schedule_json || shareRec.schedule, nowMs);
+}
+
+export function buildEffectiveShareAcl(shareRec) {
+  if (!shareRec) return null;
+  return {
+    allowed_channels: normalizeAllowedChannels(shareRec.allowed_channels),
+    can_live: shareRec.can_live !== false,
+    can_playback: Boolean(shareRec.can_playback),
+    can_ptz: Boolean(shareRec.can_ptz),
+    can_talk: Boolean(shareRec.can_talk),
+    can_export: Boolean(shareRec.can_export),
+    can_unlock_door: Boolean(shareRec.can_unlock_door),
+    can_receive_alerts: Boolean(shareRec.can_receive_alerts),
+    expires_at: shareRec.expires_at || null,
+    schedule: shareRec.schedule_json || null,
+    paused: Boolean(shareRec.paused_at),
+  };
+}
+
 function scrubSettingsSecrets(val) {
   if (Array.isArray(val)) return val.map(scrubSettingsSecrets);
   if (!isPlainObject(val)) return val;
@@ -267,7 +328,7 @@ export function createDeviceFleetService({ store, licensing, secrets = null, mai
     }
 
     for (const s of store.state.resource_shares) {
-      if (s.device_id !== dev.id || s.revoked_at || Date.parse(s.expires_at) <= nowMs) continue;
+      if (s.device_id !== dev.id || !isShareActiveNow(s, nowMs)) continue;
       if (userMap.has(s.grantee_user_id)) continue;
       const grantee = store.state.portal_users.find((u) => u.id === s.grantee_user_id && u.status === "active");
       if (!grantee) continue;
@@ -397,6 +458,9 @@ export function createDeviceFleetService({ store, licensing, secrets = null, mai
       (d) => ((deviceId && d.id === deviceId) || (uid && d.device_uid === uid)) && store.assertRecordScope(d, actor)
     );
     if (!dev) return { status: 404, error: "Device not found in authorized scope." };
+    if (!store.hasPartnerScope(actor, dev.org_id, "write_settings")) {
+      return { status: 403, error: "Partner support grant does not include 'write_settings' permission." };
+    }
     if (siteId) {
       const site = store.state.sites.find((s) => s.id === siteId && store.assertRecordScope(s, actor));
       if (!site) return { status: 404, error: "Target site not found." };
@@ -480,6 +544,10 @@ export function createDeviceFleetService({ store, licensing, secrets = null, mai
       (d) => ((deviceId && d.id === deviceId) || (uid && d.device_uid === uid)) && store.assertRecordScope(d, actor)
     );
     if (!dev) return { status: 404, error: "Device not found in authorized scope." };
+    const reqCap = cmdType === "pull_update" ? "ota" : "command";
+    if (!store.hasPartnerScope(actor, dev.org_id, reqCap)) {
+      return { status: 403, error: `Partner support grant does not include '${reqCap}' permission.` };
+    }
     const cmd = {
       id: crypto.randomUUID(),
       org_id: dev.org_id,
@@ -520,6 +588,9 @@ export function createDeviceFleetService({ store, licensing, secrets = null, mai
       (d) => (d.id === clean || d.device_uid === norm) && store.assertRecordScope(d, actor)
     );
     if (!dev) return { status: 404, error: "Device not found in authorized scope." };
+    if (!store.hasPartnerScope(actor, dev.org_id, "read_settings")) {
+      return { status: 403, error: "Partner support grant does not include 'read_settings' permission." };
+    }
     const lastSettings = isPlainObject(dev.telemetry_json?.last_settings)
       ? scrubSettingsSecrets(dev.telemetry_json.last_settings)
       : {};
@@ -548,6 +619,9 @@ export function createDeviceFleetService({ store, licensing, secrets = null, mai
       (d) => (d.id === clean || d.device_uid === norm) && store.assertRecordScope(d, actor)
     );
     if (!dev) return { status: 404, error: "Device not found in authorized scope." };
+    if (!store.hasPartnerScope(actor, dev.org_id, "write_settings")) {
+      return { status: 403, error: "Partner support grant does not include 'write_settings' permission." };
+    }
     const patch = isPlainObject(settingsPatch?.settings) ? settingsPatch.settings : settingsPatch;
     if (!isPlainObject(patch) || Object.keys(patch).length === 0) {
       return { status: 400, error: "Valid non-empty settings object is required." };
@@ -813,7 +887,7 @@ export function createDeviceFleetService({ store, licensing, secrets = null, mai
     }
 
     for (const s of store.state.resource_shares) {
-      if (s.grantee_user_id !== user.id || s.revoked_at || Date.parse(s.expires_at) <= nowMs) continue;
+      if (s.grantee_user_id !== user.id || !isShareActiveNow(s, nowMs)) continue;
       const dev = store.state.devices.find((d) => d.id === s.device_id);
       if (!dev || (dev.telemetry_json?.claim_status || "claimed") === "unclaimed" || seenIds.has(dev.id)) continue;
       seenIds.add(dev.id);
@@ -841,41 +915,24 @@ export function createDeviceFleetService({ store, licensing, secrets = null, mai
     return out;
   }
 
-  function createResourceShare(actor, {
-    deviceId = "",
-    granteeUserId = "",
-    recipientEmail = "",
-    recipient_email = "",
-    allowedChannels,
-    allowed_channels,
-    canLive = true,
-    canPlayback,
-    can_playback,
-    canPtz,
-    can_ptz,
-    canTalk = false,
-    canExport,
-    can_export,
-    canUnlockDoor = false,
-    validHours = 24,
-  }, ip = "") {
-    if (!["super_admin", "partner_admin", "org_owner", "operator"].includes(actor.role)) {
-      return { status: 403, error: "Insufficient permissions to share devices." };
-    }
-    const dev = deviceId
-      ? store.state.devices.find((d) => d.id === deviceId && store.assertRecordScope(d, actor))
-      : store.state.devices.find((d) => d.device_category === "nvr" && d.telemetry_json?.claim_status !== "unclaimed" && store.assertRecordScope(d, actor));
-    if (!dev) return { status: 404, error: "Device not found in authorized scope." };
-    const cleanEmail = String(recipientEmail || recipient_email || "").trim().toLowerCase();
-    const grantee = granteeUserId
-      ? store.state.portal_users.find((u) => u.id === granteeUserId && (u.org_id === dev.org_id || actor.role === "super_admin"))
-      : store.state.portal_users.find((u) => u.email === cleanEmail && u.status === "active");
-    if (!grantee) return { status: 404, error: "Target portal user not found." };
+  function extractSharePermissions(body = {}) {
+    const effChannels = normalizeAllowedChannels(body.allowedChannels ?? body.allowed_channels ?? ["*"]);
+    return {
+      allowed_channels: effChannels,
+      can_live: body.canLive !== undefined ? Boolean(body.canLive) : (body.can_live !== undefined ? Boolean(body.can_live) : true),
+      can_playback: Boolean(body.canPlayback ?? body.can_playback ?? false),
+      can_ptz: Boolean(body.canPtz ?? body.can_ptz ?? false),
+      can_talk: Boolean(body.canTalk ?? body.can_talk ?? false),
+      can_export: Boolean(body.canExport ?? body.can_export ?? false),
+      can_unlock_door: Boolean(body.canUnlockDoor ?? body.can_unlock_door ?? false),
+      can_receive_alerts: Boolean(body.canReceiveAlerts ?? body.can_receive_alerts ?? false),
+      can_manage_config: false,
+      schedule_json: normalizeShareSchedule(body.schedule ?? body.schedule_json),
+    };
+  }
 
-    const effChannels = allowedChannels ?? allowed_channels ?? ["*"];
-    const effPlayback = canPlayback ?? can_playback ?? false;
-    const effPtz = canPtz ?? can_ptz ?? false;
-    const effExport = canExport ?? can_export ?? false;
+  function createShareRecord(dev, grantee, actor, perms, validHours = 24, ip = "") {
+    const nowIso = new Date().toISOString();
     const share = {
       id: crypto.randomUUID(),
       org_id: dev.org_id,
@@ -883,34 +940,237 @@ export function createDeviceFleetService({ store, licensing, secrets = null, mai
       grantee_user_id: grantee.id,
       grantee_email: grantee.email,
       grantee_name: grantee.full_name,
-      allowed_channels: Array.isArray(effChannels) ? effChannels : ["*"],
-      can_live: Boolean(canLive),
-      can_playback: Boolean(effPlayback),
-      can_ptz: Boolean(effPtz),
-      can_talk: Boolean(canTalk),
-      can_export: Boolean(effExport),
-      can_unlock_door: Boolean(canUnlockDoor),
-      can_manage_config: false,
-      expires_at: validHours === 0
+      ...perms,
+      expires_at: Number(validHours) === 0
         ? new Date(Date.now() + 3650 * 24 * 3600_000).toISOString()
         : new Date(Date.now() + Math.max(1, Number(validHours || 24)) * 3600_000).toISOString(),
+      paused_at: null,
       revoked_at: null,
       created_by: actor.id,
-      created_at: new Date().toISOString(),
+      created_at: nowIso,
+      updated_at: nowIso,
     };
     store.state.resource_shares.push(share);
     store.markDirty("resource_shares");
     appendAuditEntry(store, { orgId: dev.org_id, actorUserId: actor.id, actorEmail: actor.email, actorIp: ip, action: "share_create", targetRef: share.id, outcome: "success" });
-    return { status: 201, data: { ok: true, share } };
+    return share;
+  }
+
+  function createResourceShare(actor, body = {}, ip = "") {
+    if (!["super_admin", "partner_admin", "org_owner", "operator"].includes(actor.role)) {
+      return { status: 403, error: "Insufficient permissions to share devices." };
+    }
+    const deviceId = body.deviceId || body.device_id || "";
+    const dev = deviceId
+      ? store.state.devices.find((d) => d.id === deviceId && store.assertRecordScope(d, actor))
+      : store.state.devices.find((d) => d.device_category === "nvr" && d.telemetry_json?.claim_status !== "unclaimed" && store.assertRecordScope(d, actor));
+    if (!dev) return { status: 404, error: "Device not found in authorized scope." };
+    if (store.isGrantOnlyAccess(actor, dev.org_id)) {
+      return { status: 403, error: "Temporary partner support grants cannot share customer devices." };
+    }
+    const granteeUserId = body.granteeUserId || body.grantee_user_id || "";
+    const cleanEmail = String(body.recipientEmail || body.recipient_email || "").trim().toLowerCase();
+    const grantee = granteeUserId
+      ? store.state.portal_users.find((u) => u.id === granteeUserId && (u.org_id === dev.org_id || actor.role === "super_admin"))
+      : store.state.portal_users.find((u) => u.email === cleanEmail && u.status === "active");
+    if (!grantee) return { status: 404, error: "Target portal user not found. Use Share Invite / QR for unregistered recipients." };
+    const perms = extractSharePermissions(body);
+    const share = createShareRecord(dev, grantee, actor, perms, body.validHours ?? body.valid_hours ?? 24, ip);
+    return { status: 201, data: { ok: true, share, share_acl: buildEffectiveShareAcl(share) } };
+  }
+
+  function updateResourceShare(actor, shareId, body = {}, ip = "") {
+    const share = store.state.resource_shares.find((s) => s.id === shareId && store.assertRecordScope(s, actor));
+    if (!share || share.revoked_at) return { status: 404, error: "Active share not found." };
+    if (!["super_admin", "partner_admin", "org_owner", "operator"].includes(actor.role) || store.isGrantOnlyAccess(actor, share.org_id)) {
+      return { status: 403, error: "Forbidden to modify this share." };
+    }
+    if (body.allowedChannels !== undefined || body.allowed_channels !== undefined) {
+      share.allowed_channels = normalizeAllowedChannels(body.allowedChannels ?? body.allowed_channels);
+    }
+    for (const [camel, snake] of [
+      ["canLive", "can_live"],
+      ["canPlayback", "can_playback"],
+      ["canPtz", "can_ptz"],
+      ["canTalk", "can_talk"],
+      ["canExport", "can_export"],
+      ["canUnlockDoor", "can_unlock_door"],
+      ["canReceiveAlerts", "can_receive_alerts"],
+    ]) {
+      if (body[camel] !== undefined || body[snake] !== undefined) {
+        share[snake] = Boolean(body[camel] ?? body[snake]);
+      }
+    }
+    if (body.schedule !== undefined || body.schedule_json !== undefined) {
+      share.schedule_json = normalizeShareSchedule(body.schedule ?? body.schedule_json);
+    }
+    if (body.paused !== undefined) {
+      share.paused_at = body.paused ? new Date().toISOString() : null;
+    }
+    if (body.validHours !== undefined || body.valid_hours !== undefined) {
+      const vh = Number(body.validHours ?? body.valid_hours);
+      share.expires_at = vh === 0
+        ? new Date(Date.now() + 3650 * 24 * 3600_000).toISOString()
+        : new Date(Date.now() + Math.max(1, vh || 24) * 3600_000).toISOString();
+    }
+    share.updated_at = new Date().toISOString();
+    store.markDirty("resource_shares");
+    appendAuditEntry(store, { orgId: share.org_id, actorUserId: actor.id, actorEmail: actor.email, actorIp: ip, action: "share_update", targetRef: share.id, outcome: "success" });
+    return { status: 200, data: { ok: true, share, share_acl: buildEffectiveShareAcl(share) } };
+  }
+
+  function createShareInvite(actor, body = {}, ip = "") {
+    if (!["super_admin", "partner_admin", "org_owner", "operator"].includes(actor.role)) {
+      return { status: 403, error: "Insufficient permissions to invite share recipients." };
+    }
+    const deviceId = body.deviceId || body.device_id || "";
+    const dev = deviceId
+      ? store.state.devices.find((d) => d.id === deviceId && store.assertRecordScope(d, actor))
+      : store.state.devices.find((d) => d.device_category === "nvr" && d.telemetry_json?.claim_status !== "unclaimed" && store.assertRecordScope(d, actor));
+    if (!dev) return { status: 404, error: "Device not found in authorized scope." };
+    if (store.isGrantOnlyAccess(actor, dev.org_id)) {
+      return { status: 403, error: "Temporary partner support grants cannot share customer devices." };
+    }
+    const rawChannel = String(body.deliveryChannel || body.delivery_channel || "").trim().toLowerCase();
+    const deliveryChannel = ["email", "qr", "direct"].includes(rawChannel) ? rawChannel : (body.recipientEmail || body.recipient_email ? "email" : "qr");
+    const recipientEmail = String(body.recipientEmail || body.recipient_email || "").trim().toLowerCase().slice(0, 190);
+    const recipientPhone = String(body.recipientPhone || body.recipient_phone || "").trim().slice(0, 32);
+    if (deliveryChannel === "email" && !EMAIL_RE.test(recipientEmail)) {
+      return { status: 400, error: "Valid recipient email is required for email invite." };
+    }
+    const inviteToken = `vgl_share_${crypto.randomBytes(18).toString("base64url")}`;
+    const validHours = Number(body.validHours ?? body.valid_hours ?? 24);
+    const inviteHours = Math.max(1, Math.min(168, Number(body.inviteExpiresHours ?? body.invite_expires_hours ?? 48)));
+    const perms = extractSharePermissions(body);
+    const rec = {
+      id: crypto.randomUUID(),
+      org_id: dev.org_id,
+      device_id: dev.id,
+      inviter_user_id: actor.id,
+      recipient_email: recipientEmail,
+      recipient_phone: recipientPhone,
+      delivery_channel: deliveryChannel,
+      invite_token_hash: sha256Hex(inviteToken),
+      permissions_json: perms,
+      valid_hours: Number.isFinite(validHours) && validHours >= 0 ? Math.round(validHours) : 24,
+      status: "pending",
+      accepted_by_user_id: null,
+      expires_at: new Date(Date.now() + inviteHours * 3600_000).toISOString(),
+      responded_at: null,
+      created_at: new Date().toISOString(),
+    };
+    if (!Array.isArray(store.state.share_invites)) store.state.share_invites = [];
+    store.state.share_invites.unshift(rec);
+    store.markDirty("share_invites");
+    appendAuditEntry(store, { orgId: dev.org_id, actorUserId: actor.id, actorEmail: actor.email, actorIp: ip, action: "share_invite_create", targetRef: `${dev.device_uid}:${recipientEmail || deliveryChannel}`, outcome: "success" });
+    return {
+      status: 201,
+      data: {
+        ok: true,
+        invite: { ...rec, device_uid: dev.device_uid, site_name: dev.telemetry_json?.site_name || dev.device_uid },
+        inviteToken,
+        qrPayload: JSON.stringify({ portal: "vigil", type: "share_invite", token: inviteToken, device_uid: dev.device_uid }),
+      },
+    };
+  }
+
+  function listShareInvites(actor, actingOrgId = "") {
+    const devMap = new Map(store.state.devices.map((d) => [d.id, d]));
+    const nowMs = Date.now();
+    const list = store.filterByScope(store.state.share_invites || [], actor, actingOrgId).map((inv) => {
+      const dev = devMap.get(inv.device_id);
+      const effStatus = inv.status === "pending" && Date.parse(inv.expires_at) <= nowMs ? "expired" : inv.status;
+      return {
+        ...inv,
+        status: effStatus,
+        device_uid: dev?.device_uid || inv.device_id,
+        site_name: dev?.telemetry_json?.site_name || dev?.device_uid || "",
+      };
+    });
+    return { status: 200, data: { ok: true, invites: list } };
+  }
+
+  function listShareInboxForUser(user) {
+    if (!user) return [];
+    const email = String(user.email || "").trim().toLowerCase();
+    const devMap = new Map(store.state.devices.map((d) => [d.id, d]));
+    const userMap = new Map(store.state.portal_users.map((u) => [u.id, u]));
+    const nowMs = Date.now();
+    return (store.state.share_invites || [])
+      .filter((inv) => inv.status === "pending" && Date.parse(inv.expires_at) > nowMs && email && inv.recipient_email === email)
+      .map((inv) => {
+        const dev = devMap.get(inv.device_id);
+        const inviter = userMap.get(inv.inviter_user_id);
+        return {
+          id: inv.id,
+          device_uid: dev?.device_uid || "",
+          site_name: dev?.telemetry_json?.site_name || dev?.device_uid || "NVR",
+          inviter_name: inviter?.full_name || inviter?.email || "",
+          permissions: inv.permissions_json || {},
+          valid_hours: inv.valid_hours,
+          expires_at: inv.expires_at,
+          created_at: inv.created_at,
+        };
+      });
+  }
+
+  function respondShareInvite(actor, { inviteId = "", inviteToken = "", action = "accept" } = {}, ip = "") {
+    if (!actor) return { status: 401, error: "Authentication required." };
+    const cleanAct = String(action || "accept").trim().toLowerCase();
+    if (!["accept", "decline"].includes(cleanAct)) {
+      return { status: 400, error: "Action must be 'accept' or 'decline'." };
+    }
+    const list = store.state.share_invites || [];
+    const tokenHash = inviteToken ? sha256Hex(String(inviteToken).trim()) : "";
+    const inv = list.find((x) => (inviteId && x.id === inviteId) || (tokenHash && x.invite_token_hash === tokenHash));
+    if (!inv) return { status: 404, error: "Share invitation not found." };
+    if (inv.status !== "pending") return { status: 409, error: `Invitation is already ${inv.status}.` };
+    if (Date.parse(inv.expires_at) <= Date.now()) {
+      inv.status = "expired";
+      store.markDirty("share_invites");
+      return { status: 410, error: "Share invitation has expired." };
+    }
+    const actorEmail = String(actor.email || "").trim().toLowerCase();
+    if (inv.delivery_channel === "email" && inv.recipient_email && inv.recipient_email !== actorEmail && !tokenHash) {
+      return { status: 403, error: "This invitation was sent to a different email address." };
+    }
+    inv.responded_at = new Date().toISOString();
+    inv.accepted_by_user_id = actor.id;
+    if (cleanAct === "decline") {
+      inv.status = "declined";
+      store.markDirty("share_invites");
+      appendAuditEntry(store, { orgId: inv.org_id, actorUserId: actor.id, actorEmail: actor.email, actorIp: ip, action: "share_invite_decline", targetRef: inv.id, outcome: "success" });
+      return { status: 200, data: { ok: true, status: "declined" } };
+    }
+    const dev = store.state.devices.find((d) => d.id === inv.device_id);
+    if (!dev) return { status: 404, error: "Shared device no longer exists." };
+    inv.status = "accepted";
+    store.markDirty("share_invites");
+    const share = createShareRecord(dev, actor, { id: inv.inviter_user_id, email: actor.email }, inv.permissions_json || extractSharePermissions({}), inv.valid_hours ?? 24, ip);
+    return { status: 200, data: { ok: true, status: "accepted", share, share_acl: buildEffectiveShareAcl(share) } };
+  }
+
+  function revokeShareInvite(actor, inviteId, ip = "") {
+    const inv = (store.state.share_invites || []).find((x) => x.id === inviteId && store.assertRecordScope(x, actor));
+    if (!inv) return { status: 404, error: "Share invitation not found." };
+    if (!["super_admin", "partner_admin", "org_owner", "operator"].includes(actor.role) || store.isGrantOnlyAccess(actor, inv.org_id)) {
+      return { status: 403, error: "Forbidden." };
+    }
+    inv.status = "revoked";
+    inv.responded_at = new Date().toISOString();
+    store.markDirty("share_invites");
+    appendAuditEntry(store, { orgId: inv.org_id, actorUserId: actor.id, actorEmail: actor.email, actorIp: ip, action: "share_invite_revoke", targetRef: inv.id, outcome: "success" });
+    return { status: 200, data: { ok: true } };
   }
 
   function revokeResourceShare(actor, shareId, ip = "") {
     const share = store.state.resource_shares.find((s) => s.id === shareId && store.assertRecordScope(s, actor));
     if (!share) return { status: 404, error: "Share not found." };
-    if (!["super_admin", "partner_admin", "org_owner", "operator"].includes(actor.role)) {
+    if (!["super_admin", "partner_admin", "org_owner", "operator"].includes(actor.role) || store.isGrantOnlyAccess(actor, share.org_id)) {
       return { status: 403, error: "Forbidden." };
     }
     share.revoked_at = new Date().toISOString();
+    share.updated_at = share.revoked_at;
     store.markDirty("resource_shares");
     appendAuditEntry(store, { orgId: share.org_id, actorUserId: actor.id, actorEmail: actor.email, actorIp: ip, action: "share_revoke", targetRef: share.id, outcome: "success" });
     return { status: 200, data: { ok: true } };
@@ -919,16 +1179,18 @@ export function createDeviceFleetService({ store, licensing, secrets = null, mai
   function userHasDevicePermission(user, device, permissionKey = "can_live") {
     if (!user || !device) return false;
     if (store.assertRecordScope(device, user)) {
+      if (store.isGrantOnlyAccess(user, device.org_id)) {
+        return store.hasPartnerScope(user, device.org_id, permissionKey === "can_live" || permissionKey === "can_playback" ? "relay" : "command");
+      }
       if (["super_admin", "partner_admin", "org_owner", "operator"].includes(user.role)) return true;
-      if (user.role === "viewer") return permissionKey === "can_live" || permissionKey === "can_playback";
+      if (user.role === "viewer") return permissionKey === "can_live" || permissionKey === "can_playback" || permissionKey === "can_receive_alerts";
     }
     const nowMs = Date.now();
     return store.state.resource_shares.some(
       (s) =>
         s.device_id === device.id &&
         s.grantee_user_id === user.id &&
-        !s.revoked_at &&
-        Date.parse(s.expires_at) > nowMs &&
+        isShareActiveNow(s, nowMs) &&
         Boolean(s[permissionKey])
     );
   }
@@ -1201,7 +1463,7 @@ export function createDeviceFleetService({ store, licensing, secrets = null, mai
           claim_code_hash: vCode ? sha256Hex(vCode) : "",
           auto_registered: true,
           scheme: "https",
-          site_name: String(body.site_name || `WeiLink NVR (${targetUid})`).slice(0, 120),
+          site_name: String(body.site_name || `${store.state.company_profile?.brandName || "Vigil NVR"} (${targetUid})`).slice(0, 120),
           tls_fingerprint: String(body.tls_fingerprint || "").slice(0, 128),
           ...(Array.isArray(body.lan_ips) ? { lan_ips: body.lan_ips.map((x) => String(x || "").trim()).filter(Boolean).slice(0, 12) } : {}),
           online_cameras: Number(body.online_cameras || 0),
@@ -1487,12 +1749,7 @@ export function createDeviceFleetService({ store, licensing, secrets = null, mai
       ...(shareRec
         ? {
             shared: true,
-            share_acl: {
-              allowed_channels: shareRec.allowed_channels || ["*"],
-              can_playback: Boolean(shareRec.can_playback),
-              can_ptz: Boolean(shareRec.can_ptz),
-              can_export: Boolean(shareRec.can_export),
-            },
+            share_acl: buildEffectiveShareAcl(shareRec),
           }
         : {}),
     };
@@ -1512,7 +1769,7 @@ export function createDeviceFleetService({ store, licensing, secrets = null, mai
     }
 
     for (const s of store.state.resource_shares) {
-      if (s.grantee_user_id !== actor.id || s.revoked_at || Date.parse(s.expires_at) <= nowMs) continue;
+      if (s.grantee_user_id !== actor.id || !isShareActiveNow(s, nowMs)) continue;
       const dev = store.state.devices.find((d) => d.id === s.device_id);
       if (!dev || seen.has(dev.device_uid) || dev.telemetry_json?.claim_status === "unclaimed") continue;
       seen.add(dev.device_uid);
@@ -1665,7 +1922,7 @@ export function createDeviceFleetService({ store, licensing, secrets = null, mai
       const bmUid = devUid || `LOCAL-${lanIp || vpnIp}:${webPort}`;
       const prof = iam.getMobileProfile(actor);
       const nextSaved = [
-        { device_uid: bmUid, site_name: siteName || `WeiLink NVR (${lanIp || vpnIp})`, lan_ip: lanIp, vpn_ip: vpnIp, web_port: webPort, standalone: true },
+        { device_uid: bmUid, site_name: siteName || `${store.state.company_profile?.brandName || "Vigil NVR"} (${lanIp || vpnIp})`, lan_ip: lanIp, vpn_ip: vpnIp, web_port: webPort, standalone: true },
         ...prof.saved_nvrs.filter((x) => normalizeUid(x.device_uid) !== bmUid),
       ];
       iam.updateMobileProfile(actor, { saved_nvrs: nextSaved });
@@ -1680,7 +1937,7 @@ export function createDeviceFleetService({ store, licensing, secrets = null, mai
     const dev = store.state.devices.find((d) => d.device_uid === devUid);
     if (!dev) return { status: 404, error: "Device not found." };
     if (actor) {
-      if (!store.assertRecordScope(dev, actor) || !["super_admin", "partner_admin", "org_owner", "operator"].includes(actor.role)) {
+      if (!store.hasDirectOrgOwnership(actor, dev.org_id) || !["super_admin", "partner_admin", "org_owner", "operator"].includes(actor.role)) {
         return { status: 403, error: "Forbidden to unbind this device." };
       }
     } else if (!dev.hardware_id || dev.hardware_id !== hardware_id) {
@@ -1729,7 +1986,7 @@ export function createDeviceFleetService({ store, licensing, secrets = null, mai
     const nowMs = Date.now();
     const shareRec = store.assertRecordScope(dev, user)
       ? null
-      : store.state.resource_shares.find((s) => s.device_id === dev.id && s.grantee_user_id === user.id && !s.revoked_at && Date.parse(s.expires_at) > nowMs);
+      : store.state.resource_shares.find((s) => s.device_id === dev.id && s.grantee_user_id === user.id && isShareActiveNow(s, nowMs));
     const roleMap = {
       super_admin: "Admin",
       partner_admin: "Admin",
@@ -1738,17 +1995,19 @@ export function createDeviceFleetService({ store, licensing, secrets = null, mai
       viewer: "Viewer",
     };
     const acl = shareRec
-      ? {
-          allowed_channels: shareRec.allowed_channels || ["*"],
-          can_playback: Boolean(shareRec.can_playback),
-          can_ptz: Boolean(shareRec.can_ptz),
-          can_export: Boolean(shareRec.can_export),
-        }
+      ? buildEffectiveShareAcl(shareRec)
       : {
           allowed_channels: ["*"],
+          can_live: userHasDevicePermission(user, dev, "can_live"),
           can_playback: userHasDevicePermission(user, dev, "can_playback"),
           can_ptz: ["super_admin", "partner_admin", "org_owner", "operator"].includes(user.role),
+          can_talk: ["super_admin", "partner_admin", "org_owner", "operator"].includes(user.role),
           can_export: ["super_admin", "partner_admin", "org_owner", "operator"].includes(user.role),
+          can_unlock_door: ["super_admin", "partner_admin", "org_owner", "operator"].includes(user.role),
+          can_receive_alerts: true,
+          expires_at: null,
+          schedule: null,
+          paused: false,
         };
     return {
       status: 200,
@@ -1798,7 +2057,15 @@ export function createDeviceFleetService({ store, licensing, secrets = null, mai
     verifyDevicePasswordResetOtp,
     dispatchDeviceCommand,
     listLinkedDevicesForUser,
+    buildEffectiveShareAcl,
+    isShareActiveNow,
     createResourceShare,
+    updateResourceShare,
+    createShareInvite,
+    listShareInvites,
+    listShareInboxForUser,
+    respondShareInvite,
+    revokeShareInvite,
     revokeResourceShare,
     userHasDevicePermission,
     activateNvrCompat,

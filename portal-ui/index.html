@@ -911,15 +911,28 @@
             </div>
             <div id="orgsTable" class="table-wrap"></div>
           </div>
+          <div class="card">
+            <div class="card-head">
+              <h3>Active Partner Support Grants (Hik-Partner Pro Consent)</h3>
+              <button type="button" class="btn secondary sm" data-open-modal="modalPartnerGrant">+ New Grant</button>
+            </div>
+            <div id="partnerGrantsTable" class="table-wrap"></div>
+          </div>
         </div>
 
         <div class="subtab-pane hidden" data-subtab-group="admin" data-subtab-pane="security">
           <div class="card">
             <div class="card-head">
               <h3>Active Device Shares (Hik-Connect Style ACL)</h3>
-              <button type="button" class="btn primary sm" data-open-modal="modalShareDevice">+ Share Device</button>
+              <button type="button" class="btn primary sm" data-open-modal="modalShareDevice">+ Share / Invite</button>
             </div>
             <div id="sharesTable" class="table-wrap"></div>
+          </div>
+          <div class="card">
+            <div class="card-head">
+              <h3>Pending Share Invitations &amp; QR Links</h3>
+            </div>
+            <div id="shareInvitesTable" class="table-wrap"></div>
           </div>
 
           <div class="card">
@@ -1680,20 +1693,41 @@
 
         <div id="modalShareDevice" class="modal-pane hidden stack">
           <form id="shareDeviceForm" class="stack">
-            <label>Device / NVR <select id="shareDeviceSelect" name="deviceId"></select></label>
-            <label>Recipient Portal Email
-              <input id="shareUserEmail" name="recipientEmail" type="email" required list="shareUserList" placeholder="operator@company.com" />
+            <div class="grid-2">
+              <label>Device / NVR <select id="shareDeviceSelect" name="deviceId"></select></label>
+              <label>Share Mode
+                <select id="shareModeSelect" name="shareMode">
+                  <option value="direct">Direct (Registered User)</option>
+                  <option value="invite">Send Email Invite (Any User)</option>
+                  <option value="qr">Generate Expiring QR Token</option>
+                </select>
+              </label>
+            </div>
+            <label id="shareEmailWrap">Recipient Email
+              <input id="shareUserEmail" name="recipientEmail" type="email" list="shareUserList" placeholder="operator@company.com" />
               <datalist id="shareUserList"></datalist>
             </label>
-            <div class="row-gap">
+            <div class="stack" style="gap:6px;">
+              <span class="small muted">Allowed Cameras / Channels (unchecked = All Cameras)</span>
+              <div id="shareChannelsBox" class="row-gap" style="flex-wrap:wrap;"></div>
+            </div>
+            <div class="row-gap" style="flex-wrap:wrap;">
               <label class="check-row"><input type="checkbox" name="canLive" checked /> Live View</label>
               <label class="check-row"><input type="checkbox" name="canPlayback" checked /> Playback</label>
               <label class="check-row"><input type="checkbox" name="canPtz" /> PTZ</label>
+              <label class="check-row"><input type="checkbox" name="canTalk" /> 2-Way Audio</label>
+              <label class="check-row"><input type="checkbox" name="canExport" /> Export Clips</label>
               <label class="check-row"><input type="checkbox" name="canUnlockDoor" /> Door Unlock</label>
+              <label class="check-row"><input type="checkbox" name="canReceiveAlerts" /> Alarm Push</label>
             </div>
-            <label>Valid Hours (0 = Permanent) <input name="validHours" type="number" min="0" value="24" /></label>
-            <button type="submit" class="btn primary">Share Device</button>
+            <div class="grid-3">
+              <label>Valid Hours (0 = Permanent) <input name="validHours" type="number" min="0" value="24" /></label>
+              <label>Window Start (Optional) <input name="schedStart" type="time" /></label>
+              <label>Window End (Optional) <input name="schedEnd" type="time" /></label>
+            </div>
+            <button type="submit" class="btn primary">Save Share / Generate Invite</button>
             <div id="shareMsg" class="small muted"></div>
+            <pre id="shareInviteOut" class="code-box hidden"></pre>
           </form>
         </div>
 
@@ -1717,9 +1751,12 @@
             <div class="grid-2">
               <label>Support Scope
                 <select name="scope">
+                  <option value="health_only">Health Monitoring Only (Read Telemetry)</option>
                   <option value="config_read">Configuration Read / Diagnostics</option>
+                  <option value="config_write">Configuration Write &amp; Maintenance</option>
                   <option value="firmware_ota">Firmware &amp; OTA Management</option>
                   <option value="audit_read">Security &amp; Audit Read</option>
+                  <option value="live_debug">Live Debug Relay Diagnostic</option>
                 </select>
               </label>
               <label>Duration (Hours) <input name="hours" type="number" min="1" max="168" value="4" /></label>
@@ -1742,6 +1779,6 @@
 
   <div id="toastBanner" class="toast hidden" role="status" aria-live="polite"></div>
 
-  <script type="module" src="/app.js?v=20261221a"></script>
+  <script type="module" src="/app.js?v=20261221b"></script>
 </body>
 </html>

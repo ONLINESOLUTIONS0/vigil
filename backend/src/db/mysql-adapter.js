@@ -43,6 +43,7 @@ const SYNC_ORDER = [
   "billing_orders",
   "ota_releases",
   "resource_shares",
+  "share_invites",
   "persons",
   "person_credentials",
   "access_doors",
@@ -264,6 +265,54 @@ export async function createMysqlAdapter({
     await safeAddCol("ota_releases", "bundle_signature TEXT NULL");
     await safeAddCol("ota_releases", "target_device_uids JSON NULL");
     await safeAddCol("billing_orders", "slab_breakdown_json JSON NULL");
+    await safeAddCol("licenses", "deployment_mode VARCHAR(32) NOT NULL DEFAULT 'commercial_vms'");
+    await safeAddCol("licenses", "hardware_binding VARCHAR(32) NOT NULL DEFAULT 'portable'");
+    await safeAddCol("licenses", "trial_override TINYINT(1) NOT NULL DEFAULT 0");
+    await safeAddCol("licenses", "offline_grace_hours INT NULL");
+    await safeAddCol("licenses", "sup_expires_at DATETIME(3) NULL");
+    await safeAddCol("licenses", "deactivated_at DATETIME(3) NULL");
+    await safeAddCol("licenses", "last_reminder_bucket VARCHAR(16) NOT NULL DEFAULT ''");
+    await safeAddCol("licenses", "last_reminder_exp VARCHAR(40) NOT NULL DEFAULT ''");
+    await safeAddCol("licenses", "last_reminder_sent_at DATETIME(3) NULL");
+    await safeAddCol("licenses", "updated_by CHAR(36) NULL");
+    await safeAddCol("licenses", "updated_at DATETIME(3) NULL");
+    await safeAddCol("offline_keys", "deployment_mode VARCHAR(32) NOT NULL DEFAULT 'commercial_vms'");
+    await safeAddCol("offline_keys", "hardware_binding VARCHAR(32) NOT NULL DEFAULT 'hardware_locked'");
+    await safeAddCol("offline_keys", "revoked_at DATETIME(3) NULL");
+    await safeAddCol("offline_keys", "revoke_reason VARCHAR(240) NOT NULL DEFAULT ''");
+    await safeAddCol("offline_keys", "updated_at DATETIME(3) NULL");
+    await safeAddCol("resource_shares", "can_export TINYINT(1) NOT NULL DEFAULT 0");
+    await safeAddCol("resource_shares", "can_receive_alerts TINYINT(1) NOT NULL DEFAULT 0");
+    await safeAddCol("resource_shares", "schedule_json JSON NULL");
+    await safeAddCol("resource_shares", "paused_at DATETIME(3) NULL");
+    await safeAddCol("resource_shares", "updated_at DATETIME(3) NULL");
+    try {
+      await pool.query(
+        "ALTER TABLE partner_support_grants MODIFY COLUMN scope ENUM('health_only','config_read','config_write','firmware_ota','audit_read','live_debug') NOT NULL"
+      );
+    } catch {}
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS share_invites (
+        id CHAR(36) PRIMARY KEY,
+        org_id CHAR(36) NOT NULL,
+        device_id CHAR(36) NOT NULL,
+        inviter_user_id CHAR(36) NOT NULL,
+        recipient_email VARCHAR(190) NOT NULL DEFAULT '',
+        recipient_phone VARCHAR(32) NOT NULL DEFAULT '',
+        delivery_channel ENUM('email', 'qr', 'direct') NOT NULL DEFAULT 'email',
+        invite_token_hash CHAR(64) NOT NULL,
+        permissions_json JSON NOT NULL,
+        valid_hours INT NOT NULL DEFAULT 24,
+        status ENUM('pending', 'accepted', 'declined', 'expired', 'revoked') NOT NULL DEFAULT 'pending',
+        accepted_by_user_id CHAR(36) NULL,
+        expires_at DATETIME(3) NOT NULL,
+        responded_at DATETIME(3) NULL,
+        created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+        INDEX idx_share_inv_email (recipient_email, status),
+        INDEX idx_share_inv_org (org_id, status),
+        CONSTRAINT fk_sinv_dev FOREIGN KEY (device_id) REFERENCES devices(id) ON DELETE CASCADE
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
     await pool.query(`
       CREATE TABLE IF NOT EXISTS portal_kv_settings (
         setting_key VARCHAR(64) PRIMARY KEY,
@@ -296,6 +345,7 @@ export async function createMysqlAdapter({
       billing_orders,
       ota_releases,
       resource_shares,
+      share_invites,
       persons,
       person_credentials,
       access_doors,
@@ -328,6 +378,7 @@ export async function createMysqlAdapter({
       q("SELECT * FROM billing_orders ORDER BY created_at DESC LIMIT 1000"),
       q("SELECT * FROM ota_releases ORDER BY created_at DESC"),
       q("SELECT * FROM resource_shares ORDER BY created_at ASC"),
+      q("SELECT * FROM share_invites ORDER BY created_at DESC"),
       q("SELECT * FROM persons ORDER BY created_at ASC"),
       q("SELECT * FROM person_credentials ORDER BY created_at ASC"),
       q("SELECT * FROM access_doors"),
@@ -361,8 +412,29 @@ export async function createMysqlAdapter({
       device_sync_queue: device_sync_queue.map((r) => ({ ...r, payload_json: parseJsonCol(r.payload_json, {}), next_retry_at: toIso(r.next_retry_at), created_at: toIso(r.created_at) })),
       device_commands: device_commands.map((r) => ({ ...r, payload_json: parseJsonCol(r.payload_json, {}), created_at: toIso(r.created_at) })),
       backups: backups.map((r) => ({ ...r, created_at: toIso(r.created_at) })),
-      licenses: licenses.map((r) => ({ ...r, entitlements_json: parseJsonCol(r.entitlements_json, {}), expires_at: toIso(r.expires_at), created_at: toIso(r.created_at) })),
-      offline_keys: offline_keys.map((r) => ({ ...r, entitlements_json: parseJsonCol(r.entitlements_json, {}), created_at: toIso(r.created_at) })),
+      licenses: licenses.map((r) => ({
+        ...r,
+        deployment_mode: r.deployment_mode || "commercial_vms",
+        hardware_binding: r.hardware_binding || "portable",
+        trial_override: Boolean(r.trial_override),
+        entitlements_json: parseJsonCol(r.entitlements_json, {}),
+        expires_at: toIso(r.expires_at),
+        sup_expires_at: toIso(r.sup_expires_at),
+        deactivated_at: toIso(r.deactivated_at),
+        last_reminder_sent_at: toIso(r.last_reminder_sent_at),
+        created_at: toIso(r.created_at),
+        updated_at: toIso(r.updated_at),
+      })),
+      offline_keys: offline_keys.map((r) => ({
+        ...r,
+        deployment_mode: r.deployment_mode || "commercial_vms",
+        hardware_binding: r.hardware_binding || "hardware_locked",
+        entitlements_json: parseJsonCol(r.entitlements_json, {}),
+        revoked_at: toIso(r.revoked_at),
+        revoke_reason: r.revoke_reason || "",
+        created_at: toIso(r.created_at),
+        updated_at: toIso(r.updated_at),
+      })),
       license_plans: license_plans.map((r) => ({
         ...r,
         is_lifetime: Boolean(r.is_lifetime),
@@ -409,10 +481,22 @@ export async function createMysqlAdapter({
         can_playback: Boolean(r.can_playback),
         can_ptz: Boolean(r.can_ptz),
         can_talk: Boolean(r.can_talk),
+        can_export: Boolean(r.can_export),
         can_unlock_door: Boolean(r.can_unlock_door),
+        can_receive_alerts: Boolean(r.can_receive_alerts),
         can_manage_config: Boolean(r.can_manage_config),
+        schedule_json: parseJsonCol(r.schedule_json, null),
         expires_at: toIso(r.expires_at),
+        paused_at: toIso(r.paused_at),
         revoked_at: toIso(r.revoked_at),
+        created_at: toIso(r.created_at),
+        updated_at: toIso(r.updated_at),
+      })),
+      share_invites: share_invites.map((r) => ({
+        ...r,
+        permissions_json: parseJsonCol(r.permissions_json, {}),
+        expires_at: toIso(r.expires_at),
+        responded_at: toIso(r.responded_at),
         created_at: toIso(r.created_at),
       })),
       persons: persons.map((r) => ({ ...r, is_supervisor: Boolean(r.is_supervisor), valid_from: toIso(r.valid_from), valid_until: toIso(r.valid_until), created_at: toIso(r.created_at) })),
@@ -543,15 +627,34 @@ export async function createMysqlAdapter({
         );
       } else if (tableName === "licenses") {
         await conn.execute(
-          `INSERT INTO licenses (id, org_id, device_id, license_mode, plan_code, entitlements_json, hardware_id_lock, status, expires_at, issued_by, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE org_id=VALUES(org_id), plan_code=VALUES(plan_code), entitlements_json=VALUES(entitlements_json), hardware_id_lock=VALUES(hardware_id_lock), status=VALUES(status), expires_at=VALUES(expires_at)`,
-          [r.id, r.org_id, r.device_id ?? null, r.license_mode, r.plan_code, JSON.stringify(r.entitlements_json || {}), r.hardware_id_lock || "", r.status, toMysqlDt(r.expires_at), r.issued_by ?? null, toMysqlDt(r.created_at)]
+          `INSERT INTO licenses (id, org_id, device_id, license_mode, plan_code, deployment_mode, hardware_binding, entitlements_json, hardware_id_lock, status, trial_override, offline_grace_hours, sup_expires_at, deactivated_at, last_reminder_bucket, last_reminder_exp, last_reminder_sent_at, expires_at, issued_by, updated_by, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON DUPLICATE KEY UPDATE org_id=VALUES(org_id), plan_code=VALUES(plan_code), deployment_mode=VALUES(deployment_mode), hardware_binding=VALUES(hardware_binding), entitlements_json=VALUES(entitlements_json), hardware_id_lock=VALUES(hardware_id_lock), status=VALUES(status), trial_override=VALUES(trial_override), offline_grace_hours=VALUES(offline_grace_hours), sup_expires_at=VALUES(sup_expires_at), deactivated_at=VALUES(deactivated_at), last_reminder_bucket=VALUES(last_reminder_bucket), last_reminder_exp=VALUES(last_reminder_exp), last_reminder_sent_at=VALUES(last_reminder_sent_at), expires_at=VALUES(expires_at), updated_by=VALUES(updated_by), updated_at=VALUES(updated_at)`,
+          [
+            r.id, r.org_id, r.device_id ?? null, r.license_mode, r.plan_code,
+            r.deployment_mode || r.entitlements_json?.deployment_mode || "commercial_vms",
+            r.hardware_binding || r.entitlements_json?.hardware_binding || "portable",
+            JSON.stringify(r.entitlements_json || {}), r.hardware_id_lock || "", r.status,
+            r.trial_override ? 1 : 0, r.offline_grace_hours ?? null,
+            toMysqlDt(r.sup_expires_at), toMysqlDt(r.deactivated_at),
+            r.last_reminder_bucket || "", r.last_reminder_exp || "", toMysqlDt(r.last_reminder_sent_at),
+            toMysqlDt(r.expires_at), r.issued_by ?? null, r.updated_by ?? null,
+            toMysqlDt(r.created_at), toMysqlDt(r.updated_at || r.created_at),
+          ]
         );
       } else if (tableName === "offline_keys") {
         await conn.execute(
-          `INSERT INTO offline_keys (id, jti, org_id, device_uid, hardware_id, plan_code, entitlements_json, expires_at, status, key_preview, issued_by, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE status=VALUES(status)`,
-          [r.id, r.jti, r.org_id, r.device_uid || "", r.hardware_id, r.plan_code, JSON.stringify(r.entitlements_json || {}), String(r.expires_at || ""), r.status, r.key_preview || "", r.issued_by ?? null, toMysqlDt(r.created_at)]
+          `INSERT INTO offline_keys (id, jti, org_id, device_uid, hardware_id, plan_code, deployment_mode, hardware_binding, entitlements_json, expires_at, status, revoked_at, revoke_reason, key_preview, issued_by, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON DUPLICATE KEY UPDATE status=VALUES(status), deployment_mode=VALUES(deployment_mode), hardware_binding=VALUES(hardware_binding), revoked_at=VALUES(revoked_at), revoke_reason=VALUES(revoke_reason), updated_at=VALUES(updated_at)`,
+          [
+            r.id, r.jti, r.org_id, r.device_uid || "", r.hardware_id, r.plan_code,
+            r.deployment_mode || r.entitlements_json?.deployment_mode || "commercial_vms",
+            r.hardware_binding || r.entitlements_json?.hardware_binding || "hardware_locked",
+            JSON.stringify(r.entitlements_json || {}), String(r.expires_at || ""), r.status,
+            toMysqlDt(r.revoked_at), r.revoke_reason || "", r.key_preview || "",
+            r.issued_by ?? null, toMysqlDt(r.created_at), toMysqlDt(r.updated_at || r.created_at),
+          ]
         );
       } else if (tableName === "license_plans") {
         await conn.execute(
@@ -619,12 +722,28 @@ export async function createMysqlAdapter({
         );
       } else if (tableName === "resource_shares") {
         await conn.execute(
-          `INSERT INTO resource_shares (id, org_id, device_id, grantee_user_id, allowed_channels, can_live, can_playback, can_ptz, can_talk, can_unlock_door, can_manage_config, expires_at, revoked_at, created_by, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE revoked_at=VALUES(revoked_at)`,
+          `INSERT INTO resource_shares (id, org_id, device_id, grantee_user_id, allowed_channels, can_live, can_playback, can_ptz, can_talk, can_export, can_unlock_door, can_receive_alerts, can_manage_config, schedule_json, expires_at, paused_at, revoked_at, created_by, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON DUPLICATE KEY UPDATE allowed_channels=VALUES(allowed_channels), can_live=VALUES(can_live), can_playback=VALUES(can_playback), can_ptz=VALUES(can_ptz), can_talk=VALUES(can_talk), can_export=VALUES(can_export), can_unlock_door=VALUES(can_unlock_door), can_receive_alerts=VALUES(can_receive_alerts), can_manage_config=VALUES(can_manage_config), schedule_json=VALUES(schedule_json), expires_at=VALUES(expires_at), paused_at=VALUES(paused_at), revoked_at=VALUES(revoked_at), updated_at=VALUES(updated_at)`,
           [
             r.id, r.org_id, r.device_id, r.grantee_user_id, JSON.stringify(r.allowed_channels || ["*"]),
-            r.can_live ? 1 : 0, r.can_playback ? 1 : 0, r.can_ptz ? 1 : 0, r.can_talk ? 1 : 0, r.can_unlock_door ? 1 : 0, r.can_manage_config ? 1 : 0,
-            toMysqlDt(r.expires_at), toMysqlDt(r.revoked_at), r.created_by ?? null, toMysqlDt(r.created_at),
+            r.can_live ? 1 : 0, r.can_playback ? 1 : 0, r.can_ptz ? 1 : 0, r.can_talk ? 1 : 0, r.can_export ? 1 : 0,
+            r.can_unlock_door ? 1 : 0, r.can_receive_alerts ? 1 : 0, r.can_manage_config ? 1 : 0,
+            r.schedule_json ? JSON.stringify(r.schedule_json) : null,
+            toMysqlDt(r.expires_at), toMysqlDt(r.paused_at), toMysqlDt(r.revoked_at),
+            r.created_by ?? null, toMysqlDt(r.created_at), toMysqlDt(r.updated_at || r.created_at),
+          ]
+        );
+      } else if (tableName === "share_invites") {
+        await conn.execute(
+          `INSERT INTO share_invites (id, org_id, device_id, inviter_user_id, recipient_email, recipient_phone, delivery_channel, invite_token_hash, permissions_json, valid_hours, status, accepted_by_user_id, expires_at, responded_at, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON DUPLICATE KEY UPDATE status=VALUES(status), accepted_by_user_id=VALUES(accepted_by_user_id), responded_at=VALUES(responded_at)`,
+          [
+            r.id, r.org_id, r.device_id, r.inviter_user_id, r.recipient_email || "", r.recipient_phone || "",
+            r.delivery_channel || "email", r.invite_token_hash, JSON.stringify(r.permissions_json || {}),
+            Number(r.valid_hours || 24), r.status || "pending", r.accepted_by_user_id ?? null,
+            toMysqlDt(r.expires_at), toMysqlDt(r.responded_at), toMysqlDt(r.created_at),
           ]
         );
       } else if (tableName === "persons") {

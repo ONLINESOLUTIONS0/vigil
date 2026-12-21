@@ -98,6 +98,7 @@ const DEFAULT_TABLES = () => ({
   backups: [],
   device_commands: [],
   resource_shares: [],
+  share_invites: [],
   persons: [],
   person_credentials: [],
   access_doors: [],
@@ -277,6 +278,48 @@ export function createPortalStore({ dataDir, vault, mysql = null, preloadedTable
     return records.filter((r) => scope.has(r.org_id));
   }
 
+  const PARTNER_SCOPE_CAPABILITIES = {
+    health_only: new Set(["read_devices"]),
+    config_read: new Set(["read_devices", "read_settings"]),
+    config_write: new Set(["read_devices", "read_settings", "write_settings", "command"]),
+    firmware_ota: new Set(["read_devices", "ota"]),
+    audit_read: new Set(["read_devices", "read_audit"]),
+    live_debug: new Set(["read_devices", "read_settings", "relay"]),
+  };
+
+  function getPartnerGrantForOrg(authUser, targetOrgId) {
+    if (!authUser || authUser.role !== "partner_admin" || !targetOrgId) return null;
+    const nowMs = Date.now();
+    const active = state.partner_support_grants.filter(
+      (g) => g.partner_org_id === authUser.org_id && g.customer_org_id === targetOrgId && !g.revoked_at && Date.parse(g.expires_at) > nowMs
+    );
+    return active.length ? active : null;
+  }
+
+  function hasDirectOrgOwnership(authUser, targetOrgId) {
+    if (!authUser || !targetOrgId) return false;
+    if (authUser.role === "super_admin") return true;
+    if (authUser.org_id === targetOrgId) return true;
+    if (authUser.role === "partner_admin") {
+      return state.organizations.some((o) => o.id === targetOrgId && o.parent_org_id === authUser.org_id);
+    }
+    return false;
+  }
+
+  function hasPartnerScope(authUser, targetOrgId, requiredCap = "read_devices") {
+    if (!authUser || !targetOrgId) return false;
+    if (hasDirectOrgOwnership(authUser, targetOrgId)) return true;
+    const grants = getPartnerGrantForOrg(authUser, targetOrgId);
+    if (!grants) return false;
+    return grants.some((g) => PARTNER_SCOPE_CAPABILITIES[g.scope]?.has(requiredCap));
+  }
+
+  function isGrantOnlyAccess(authUser, targetOrgId) {
+    if (!authUser || !targetOrgId) return false;
+    if (hasDirectOrgOwnership(authUser, targetOrgId)) return false;
+    return Boolean(getPartnerGrantForOrg(authUser, targetOrgId));
+  }
+
   function assertRecordScope(record, authUser, requestedOrgId = "") {
     if (!record) return false;
     const scope = getAccessibleOrgIds(authUser, requestedOrgId);
@@ -296,5 +339,8 @@ export function createPortalStore({ dataDir, vault, mysql = null, preloadedTable
     getAccessibleOrgIds,
     filterByScope,
     assertRecordScope,
+    hasDirectOrgOwnership,
+    hasPartnerScope,
+    isGrantOnlyAccess,
   };
 }

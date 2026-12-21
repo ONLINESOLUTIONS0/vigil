@@ -374,15 +374,8 @@ export function createP2pService({ store, secrets, deviceFleet, stunHost = "127.
     const nowMs = Date.now();
     const shareRec = store.assertRecordScope(dev, actor)
       ? null
-      : store.state.resource_shares.find((s) => s.device_id === dev.id && s.grantee_user_id === actor.id && !s.revoked_at && Date.parse(s.expires_at) > nowMs);
-    const acl = shareRec
-      ? {
-          allowed_channels: shareRec.allowed_channels || ["*"],
-          can_playback: Boolean(shareRec.can_playback),
-          can_ptz: Boolean(shareRec.can_ptz),
-          can_export: Boolean(shareRec.can_export),
-        }
-      : null;
+      : store.state.resource_shares.find((s) => s.device_id === dev.id && s.grantee_user_id === actor.id && deviceFleet.isShareActiveNow(s, nowMs));
+    const acl = shareRec ? deviceFleet.buildEffectiveShareAcl(shareRec) : null;
 
     const allowRelay = isMediaRelayEnabled();
     const relaySid = allowRelay ? mintRelaySession(actor, dev, acl) : "";

@@ -441,6 +441,34 @@ export async function createVigilPortalApp({
     viewer: "Viewer",
   };
 
+  function checkRelayShareAcl(rawSubPath, acl) {
+    if (!acl) return { ok: true };
+    const clean = String(rawSubPath || "/").split("?")[0].toLowerCase();
+    if (acl.can_live === false && (clean.startsWith("/mtx/") || clean.startsWith("/api/streams/") || clean.endsWith("/thumb"))) {
+      return { ok: false, error: "Share does not permit live viewing." };
+    }
+    if (!acl.can_playback && clean.startsWith("/api/recordings/stream")) {
+      return { ok: false, error: "Share does not permit playback." };
+    }
+    if (!acl.can_export && clean.startsWith("/api/recordings/download")) {
+      return { ok: false, error: "Share does not permit clip export/download." };
+    }
+    if (!acl.can_ptz && clean.includes("/ptz")) {
+      return { ok: false, error: "Share does not permit PTZ control." };
+    }
+    if (!acl.can_talk && (clean.includes("/talk") || clean.includes("/two-way") || clean.includes("/audio"))) {
+      return { ok: false, error: "Share does not permit two-way audio." };
+    }
+    const allowed = Array.isArray(acl.allowed_channels) ? acl.allowed_channels.map((x) => String(x)) : ["*"];
+    if (allowed.length && !allowed.includes("*")) {
+      const mCam = clean.match(/^\/api\/cameras\/([^/]+)/);
+      if (mCam && !allowed.includes(mCam[1]) && !allowed.includes(decodeURIComponent(mCam[1]))) {
+        return { ok: false, error: "Share does not permit access to this camera channel." };
+      }
+    }
+    return { ok: true };
+  }
+
   async function forwardOverNvrRelay(req, res, devUid, subPath, bodyBuf, userObj, aclObj = null, { relayPrefix = "" } = {}) {
     const dev = store.state.devices.find((d) => d.device_uid === String(devUid || "").toUpperCase());
     if (!dev || dev.telemetry_json?.claim_status === "unclaimed") {
@@ -632,7 +660,13 @@ export async function createVigilPortalApp({
         if (!safeMediaPath) {
           return sendJson(req, res, 403, { error: "Stream relay path not permitted." });
         }
-        return forwardOverNvrRelay(req, res, sess.deviceUid, `${normSub}${reqUrl.search}`, Buffer.alloc(0), sess.user, sess.acl, {
+        const liveShareRec = store.assertRecordScope(dev, sess.user)
+          ? null
+          : store.state.resource_shares.find((s) => s.device_id === dev.id && s.grantee_user_id === sess.user.id && deviceFleet.isShareActiveNow(s));
+        const liveAcl = liveShareRec ? deviceFleet.buildEffectiveShareAcl(liveShareRec) : sess.acl;
+        const aclChk = checkRelayShareAcl(normSub, liveAcl);
+        if (!aclChk.ok) return sendJson(req, res, 403, { error: aclChk.error });
+        return forwardOverNvrRelay(req, res, sess.deviceUid, `${normSub}${reqUrl.search}`, Buffer.alloc(0), sess.user, liveAcl, {
           relayPrefix: `/api/nvr/r/${encodeURIComponent(relaySid)}`,
         });
       }
@@ -670,10 +704,10 @@ export async function createVigilPortalApp({
         const nowMs = Date.now();
         const shareRec = store.assertRecordScope(dev, auth.user)
           ? null
-          : store.state.resource_shares.find((s) => s.device_id === dev.id && s.grantee_user_id === auth.user.id && !s.revoked_at && Date.parse(s.expires_at) > nowMs);
-        const acl = shareRec
-          ? { allowed_channels: shareRec.allowed_channels || ["*"], can_playback: Boolean(shareRec.can_playback), can_ptz: Boolean(shareRec.can_ptz), can_export: Boolean(shareRec.can_export) }
-          : null;
+          : store.state.resource_shares.find((s) => s.device_id === dev.id && s.grantee_user_id === auth.user.id && deviceFleet.isShareActiveNow(s, nowMs));
+        const acl = shareRec ? deviceFleet.buildEffectiveShareAcl(shareRec) : null;
+        const aclChk = checkRelayShareAcl(rawSub, acl);
+        if (!aclChk.ok) return sendJson(req, res, 403, { error: aclChk.error });
         const rawBuf = ["POST", "PUT", "PATCH"].includes(req.method) ? await readRawBody(req) : Buffer.alloc(0);
         return forwardOverNvrRelay(req, res, targetUid, `${rawSub}${reqUrl.search}`, rawBuf, auth.user, acl, {
           relayPrefix: `/api/nvr/relay/${encodeURIComponent(targetUid)}`,
@@ -805,6 +839,9 @@ export async function createVigilPortalApp({
       }
       if (req.method === "GET" && pathname === "/api/nvr/ota/public-key") {
         return sendJson(req, res, 200, { ok: true, publicKeyPem: secrets.ota.publicKeyPem });
+      }
+      if (req.method === "GET" && pathname === "/api/nvr/licenses/crl") {
+        return sendJson(req, res, 200, licensing.buildSignedLicenseCrl());
       }
       if (req.method === "GET" && pathname === "/api/nvr/software/version") {
         const channel = String(reqUrl.searchParams.get("channel") || req.headers["x-absnet-channel"] || "linux").toLowerCase();
@@ -1276,8 +1313,17 @@ export async function createVigilPortalApp({
         const r = iam.createUserInOrg(actor, { ...body, orgId: body.orgId || actingOrgHdr }, ip);
         return sendJson(req, res, r.status, r.data || { error: r.error });
       }
+      if (req.method === "GET" && pathname === "/api/v1/partner-grants") {
+        const r = iam.listSupportGrants(actor, actingOrgHdr);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
       if (req.method === "POST" && pathname === "/api/v1/partner-grants") {
         const r = iam.createSupportGrant(actor, body, ip);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+      if (req.method === "DELETE" && pathname.startsWith("/api/v1/partner-grants/")) {
+        const gid = decodeURIComponent(pathname.slice("/api/v1/partner-grants/".length));
+        const r = iam.revokeSupportGrant(actor, gid, ip);
         return sendJson(req, res, r.status, r.data || { error: r.error });
       }
 
@@ -1405,6 +1451,27 @@ export async function createVigilPortalApp({
         const r = deviceFleet.createResourceShare(actor, body, ip);
         return sendJson(req, res, r.status, r.data || { error: r.error, detail: r.error });
       }
+      if (req.method === "PATCH" && pathname.startsWith("/api/nvr/mobile/shares/")) {
+        const sid = decodeURIComponent(pathname.slice("/api/nvr/mobile/shares/".length));
+        const r = deviceFleet.updateResourceShare(actor, sid, body, ip);
+        return sendJson(req, res, r.status, r.data || { error: r.error, detail: r.error });
+      }
+      if (req.method === "POST" && pathname === "/api/nvr/mobile/shares/invite") {
+        const r = deviceFleet.createShareInvite(actor, body, ip);
+        return sendJson(req, res, r.status, r.data || { error: r.error, detail: r.error });
+      }
+      if (req.method === "GET" && pathname === "/api/nvr/mobile/shares/inbox") {
+        return sendJson(req, res, 200, { ok: true, invites: deviceFleet.listShareInboxForUser(actor) });
+      }
+      if (req.method === "POST" && pathname === "/api/nvr/mobile/shares/accept-qr") {
+        const r = deviceFleet.respondShareInvite(actor, { inviteToken: body.invite_token || body.inviteToken || body.token || "", action: "accept" }, ip);
+        return sendJson(req, res, r.status, r.data || { error: r.error, detail: r.error });
+      }
+      const mMobInvResp = pathname.match(/^\/api\/nvr\/mobile\/shares\/invites\/([^/]+)\/respond$/);
+      if (req.method === "POST" && mMobInvResp) {
+        const r = deviceFleet.respondShareInvite(actor, { inviteId: decodeURIComponent(mMobInvResp[1]), action: body.action || "accept" }, ip);
+        return sendJson(req, res, r.status, r.data || { error: r.error, detail: r.error });
+      }
       if (req.method === "DELETE" && pathname.startsWith("/api/nvr/mobile/shares/")) {
         const sid = decodeURIComponent(pathname.slice("/api/nvr/mobile/shares/".length));
         const r = deviceFleet.revokeResourceShare(actor, sid, ip);
@@ -1446,8 +1513,31 @@ export async function createVigilPortalApp({
         const list = store.filterByScope(store.state.resource_shares, actor, actingOrgHdr);
         return sendJson(req, res, 200, { shares: list });
       }
+      if (req.method === "GET" && pathname === "/api/v1/shares/invites") {
+        const r = deviceFleet.listShareInvites(actor, actingOrgHdr);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+      if (req.method === "POST" && pathname === "/api/v1/shares/invite") {
+        const r = deviceFleet.createShareInvite(actor, body, ip);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+      const mInvResp = pathname.match(/^\/api\/v1\/shares\/invites\/([^/]+)\/respond$/);
+      if (req.method === "POST" && mInvResp) {
+        const r = deviceFleet.respondShareInvite(actor, { inviteId: decodeURIComponent(mInvResp[1]), inviteToken: body.inviteToken || "", action: body.action || "accept" }, ip);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+      if (req.method === "DELETE" && pathname.startsWith("/api/v1/shares/invites/")) {
+        const iid = decodeURIComponent(pathname.slice("/api/v1/shares/invites/".length));
+        const r = deviceFleet.revokeShareInvite(actor, iid, ip);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
       if (req.method === "POST" && pathname === "/api/v1/shares") {
         const r = deviceFleet.createResourceShare(actor, body, ip);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+      if (req.method === "PATCH" && pathname.startsWith("/api/v1/shares/")) {
+        const sid = decodeURIComponent(pathname.slice("/api/v1/shares/".length));
+        const r = deviceFleet.updateResourceShare(actor, sid, body, ip);
         return sendJson(req, res, r.status, r.data || { error: r.error });
       }
       if (req.method === "DELETE" && pathname.startsWith("/api/v1/shares/")) {
@@ -1541,6 +1631,11 @@ export async function createVigilPortalApp({
       }
       if (req.method === "POST" && pathname === "/api/v1/licenses/offline-keys") {
         const r = licensing.issueOfflineKey(actor, { ...body, orgId: body.orgId || actingOrgHdr }, ip);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+      const mOffRevoke = pathname.match(/^\/api\/v1\/licenses\/offline-keys\/([^/]+)\/revoke$/);
+      if (req.method === "POST" && mOffRevoke) {
+        const r = licensing.revokeOfflineKey(actor, decodeURIComponent(mOffRevoke[1]), body, ip);
         return sendJson(req, res, r.status, r.data || { error: r.error });
       }
       if (req.method === "POST" && pathname === "/api/v1/licenses/verify") {
@@ -1880,7 +1975,9 @@ export async function createVigilPortalApp({
       if (req.method === "GET" && pathname === "/api/v1/audit-logs") {
         const logs = actor.role === "super_admin"
           ? store.state.audit_logs.slice(-200).reverse()
-          : store.filterByScope(store.state.audit_logs, actor, actingOrgHdr).slice(-200).reverse();
+          : store.filterByScope(store.state.audit_logs, actor, actingOrgHdr)
+              .filter((l) => !l.org_id || store.hasPartnerScope(actor, l.org_id, "read_audit"))
+              .slice(-200).reverse();
         return sendJson(req, res, 200, { logs });
       }
       if (req.method === "POST" && pathname === "/api/v1/audit-logs/verify") {

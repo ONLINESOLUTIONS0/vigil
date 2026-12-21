@@ -61,6 +61,15 @@ export function resolveDeploymentMeta(lic, device = null, fallbackMode = "commer
   return { deploymentMode, hardwareBinding, portable, nonCommercial };
 }
 
+function resolveOfflineGraceHours(planCode, lic = null) {
+  const explicit = Number(lic?.offline_grace_hours);
+  if (Number.isFinite(explicit) && explicit >= 1 && explicit <= 8760) return Math.round(explicit);
+  const p = String(planCode || "").trim().toLowerCase();
+  if (p === "trial") return 24;
+  if (p === "1m") return 168;
+  return 720;
+}
+
 export function createLicensingService({ store, secrets }) {
   function issueOnlineLicenseJwt(device, orgName = "") {
     const lic = store.state.licenses.find((l) => l.device_id === device.id && l.license_mode === "online_jwt") || {
@@ -81,7 +90,8 @@ export function createLicensingService({ store, secrets }) {
     const expDateStr = isLifetime
       ? LIFETIME_EXP
       : new Date(lic.expires_at || Date.now()).toISOString().replace("T", " ").slice(0, 19);
-    const graceHours = 720;
+    const effPlanCode = meta.nonCommercial ? "lifetime" : lic.plan_code;
+    const graceHours = resolveOfflineGraceHours(effPlanCode, lic);
     const graceExpSec = Math.floor(Date.now() / 1000) + graceHours * 3600;
     const licExpSec = isLifetime ? graceExpSec : Math.min(graceExpSec, Math.floor(Date.parse(lic.expires_at || Date.now()) / 1000));
 
@@ -263,29 +273,53 @@ export function createLicensingService({ store, secrets }) {
     planCode = "1y",
     durationDays = 365,
     isLifetime = false,
-    deploymentMode = "commercial_vms",
-    hardwareBinding = "portable",
+    deploymentMode = "",
+    hardwareBinding = "",
     entitlements = { vms_channels: 32, acs_doors: 4, vdp_stations: 2, attendance_terminals: 2 },
     extendFromExisting = true,
     orderNumber = "",
     customerEmail = "",
     ip = "",
   }) {
-    const effectivePlan = isLifetime || planCode === "lifetime" ? "lifetime" : String(planCode || "1y");
-    const meta = resolveDeploymentMeta({ deployment_mode: deploymentMode, hardware_binding: hardwareBinding }, device, "commercial_vms");
+    let lic = store.state.licenses.find((l) => l.device_id === device.id && l.license_mode === "online_jwt");
+    // Preserve existing deployment_mode/hardware_binding on upgrades/renewals unless explicitly changed
+    const meta = resolveDeploymentMeta(
+      {
+        deployment_mode: deploymentMode || lic?.deployment_mode || device.telemetry_json?.deployment_mode || "commercial_vms",
+        hardware_binding: hardwareBinding || lic?.hardware_binding || "",
+      },
+      device,
+      "commercial_vms"
+    );
+    const prevIsLifetime = Boolean(
+      lic &&
+      String(lic.status || "").toLowerCase() === "active" &&
+      (lic.plan_code === "lifetime" || String(lic.expires_at || "").startsWith("2099"))
+    );
+    // Security invariant: never let a timed order downgrade an active lifetime license
+    const effectivePlan = (prevIsLifetime || isLifetime || planCode === "lifetime" || meta.nonCommercial)
+      ? "lifetime"
+      : String(planCode || "1y");
+    const prevChannels = Number(lic?.entitlements_json?.vms_channels || 0);
+    const reqChannels = Number(entitlements?.vms_channels || 0);
     const mergedEnt = {
+      ...(lic?.entitlements_json || {}),
       ...(entitlements || {}),
+      vms_channels: prevIsLifetime ? Math.max(prevChannels, reqChannels || prevChannels || 32) : (reqChannels || prevChannels || 32),
       deployment_mode: meta.deploymentMode,
       hardware_binding: meta.hardwareBinding,
       non_commercial: meta.nonCommercial,
     };
-    let lic = store.state.licenses.find((l) => l.device_id === device.id && l.license_mode === "online_jwt");
-    const resolvedExpiresAt = resolveExpiryIso({
-      planCode: effectivePlan,
-      durationDays,
-      existingLic: lic,
-      extendFromExisting,
-    });
+    const resolvedExpiresAt = prevIsLifetime
+      ? "2099-12-31T23:59:59Z"
+      : resolveExpiryIso({
+          planCode: effectivePlan,
+          durationDays,
+          existingLic: lic,
+          extendFromExisting,
+        });
+    const nowIso = new Date().toISOString();
+    const graceHours = resolveOfflineGraceHours(effectivePlan, lic);
 
     if (!lic) {
       lic = {
@@ -299,9 +333,11 @@ export function createLicensingService({ store, secrets }) {
         entitlements_json: mergedEnt,
         hardware_id_lock: meta.portable ? "" : (device.hardware_id || ""),
         status: "active",
+        offline_grace_hours: graceHours,
         expires_at: resolvedExpiresAt,
         issued_by: null,
-        created_at: new Date().toISOString(),
+        created_at: nowIso,
+        updated_at: nowIso,
       };
       store.state.licenses.push(lic);
     } else {
@@ -310,8 +346,10 @@ export function createLicensingService({ store, secrets }) {
       lic.hardware_binding = meta.hardwareBinding;
       lic.entitlements_json = mergedEnt;
       lic.status = "active";
+      lic.offline_grace_hours = graceHours;
       lic.expires_at = resolvedExpiresAt;
       lic.hardware_id_lock = meta.portable ? "" : (device.hardware_id || lic.hardware_id_lock);
+      lic.updated_at = nowIso;
     }
     device.telemetry_json = {
       ...(device.telemetry_json || {}),
@@ -327,7 +365,7 @@ export function createLicensingService({ store, secrets }) {
       action: "self_service_license_activate",
       targetRef: device.device_uid,
       outcome: "success",
-      details: { orderNumber, planCode: effectivePlan, deploymentMode: meta.deploymentMode, expiresAt: resolvedExpiresAt, entitlements: mergedEnt },
+      details: { orderNumber, planCode: effectivePlan, deploymentMode: meta.deploymentMode, preservedLifetime: prevIsLifetime, expiresAt: resolvedExpiresAt, entitlements: mergedEnt },
     });
     const org = store.state.organizations.find((o) => o.id === device.org_id);
     const jwt = issueOnlineLicenseJwt(device, org?.name || "");
@@ -801,12 +839,69 @@ export function createLicensingService({ store, secrets }) {
     return { status: 200, data: { ok: true, license: lic, ...(jwt ? { license_jwt: jwt } : {}) } };
   }
 
+  function revokeOfflineKey(actor, idOrJti, { reason = "" } = {}, ip = "") {
+    if (!["super_admin", "partner_admin"].includes(actor.role)) {
+      return { status: 403, error: "Admin/Partner role required to revoke offline keys." };
+    }
+    const clean = String(idOrJti || "").trim();
+    const rec = store.state.offline_keys.find(
+      (k) => (k.id === clean || k.jti === clean) && store.assertRecordScope(k, actor)
+    );
+    if (!rec) return { status: 404, error: "Offline key not found in authorized scope." };
+    const nowIso = new Date().toISOString();
+    rec.status = "revoked";
+    rec.revoked_at = rec.revoked_at || nowIso;
+    rec.revoke_reason = String(reason || "Admin revoked").trim().slice(0, 240);
+    rec.updated_at = nowIso;
+    store.markDirty("offline_keys");
+    appendAuditEntry(store, {
+      orgId: rec.org_id,
+      actorUserId: actor.id,
+      actorEmail: actor.email,
+      actorIp: ip,
+      action: "offline_key_revoke",
+      targetRef: rec.jti,
+      outcome: "success",
+      details: { deviceUid: rec.device_uid || "", reason: rec.revoke_reason },
+    });
+    return { status: 200, data: { ok: true, key: rec } };
+  }
+
+  function buildSignedLicenseCrl() {
+    const revoked = store.state.offline_keys
+      .filter((k) => k.status === "revoked" || Boolean(k.revoked_at))
+      .map((k) => ({
+        jti: k.jti,
+        device_uid: k.device_uid || "",
+        revoked_at: k.revoked_at || k.updated_at || k.created_at,
+        reason: k.revoke_reason || "",
+      }))
+      .sort((a, b) => String(a.jti).localeCompare(String(b.jti)));
+    const payload = {
+      iss: "vigil-portal",
+      generated_at: new Date().toISOString(),
+      revoked_count: revoked.length,
+      revoked_jtis: revoked.map((r) => r.jti),
+      entries: revoked,
+    };
+    const canonical = JSON.stringify({ revoked_jtis: payload.revoked_jtis, generated_at: payload.generated_at });
+    const signature = signEd25519Data(canonical, secrets.ota.privateKeyPem);
+    return {
+      ok: true,
+      ...payload,
+      signature,
+      signing_public_key_pem: secrets.ota.publicKeyPem,
+    };
+  }
+
   return {
     issueOnlineLicenseJwt,
     grantOrUpdateLicense,
     setLicenseStatus,
     grantLicenseFromPaidOrder,
     issueOfflineKey,
+    revokeOfflineKey,
+    buildSignedLicenseCrl,
     provisionHardwareNvr,
     verifyLicenseToken,
     publishOtaRelease,

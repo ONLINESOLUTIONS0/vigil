@@ -1301,7 +1301,7 @@ async function refreshAll() {
     refreshBtn.textContent = "Refreshing...";
   }
   try {
-    const [devs, sitesRes, usrs, doors, vdp, lics, offKeys, shares, otaRes, rulesRes, orgsRes, logs, evs] = await Promise.all([
+    const [devs, sitesRes, usrs, doors, vdp, lics, offKeys, shares, shareInvs, grantsRes, otaRes, rulesRes, orgsRes, logs, evs] = await Promise.all([
       api("/api/v1/devices"),
       api("/api/v1/sites").catch(() => ({ sites: [] })),
       api("/api/v1/users").catch(() => ({ users: [] })),
@@ -1310,6 +1310,8 @@ async function refreshAll() {
       api("/api/v1/licenses"),
       api("/api/v1/licenses/offline-keys").catch(() => ({ keys: [] })),
       api("/api/v1/shares").catch(() => ({ shares: [] })),
+      api("/api/v1/shares/invites").catch(() => ({ invites: [] })),
+      api("/api/v1/partner-grants").catch(() => ({ grants: [] })),
       api("/api/v1/ota/releases").catch(() => ({ releases: [] })),
       api("/api/v1/acs/linkage-rules").catch(() => ({ rules: [] })),
       api("/api/v1/orgs").catch(() => ({ organizations: [] })),
@@ -1472,6 +1474,7 @@ async function refreshAll() {
     };
     populateDeviceSelect($("doorDeviceSelect"));
     populateDeviceSelect($("shareDeviceSelect"));
+    renderShareChannelPicker();
     populateDeviceSelect($("linkageSourceDevice"), "Any Device in Org");
     populateDeviceSelect($("linkageTargetDevice"), "-- Select Target Device --");
 
@@ -1610,12 +1613,33 @@ async function refreshAll() {
     if ($("offlineKeysTable")) {
       renderTable(
         $("offlineKeysTable"),
-        ["Device UID", "Hardware ID", "Plan", "Expires", "Preview"],
+        ["Device UID", "Hardware ID", "Plan", "Mode", "Status", "Expires", "Preview"],
         state.offlineKeys.map((k) => ({
           raw: k,
-          cells: [k.device_uid || "-", k.hardware_id, formatPlanLabel(k.plan_code), formatExpiryDate(k.expires_at, String(k.plan_code || "").toLowerCase() === "lifetime"), k.key_preview || "-"],
+          cells: [
+            k.device_uid || "-",
+            k.hardware_id,
+            formatPlanLabel(k.plan_code),
+            k.deployment_mode === "non_commercial_hardware" ? "Locked" : "Portable",
+            k.status || "active",
+            formatExpiryDate(k.expires_at, String(k.plan_code || "").toLowerCase() === "lifetime"),
+            k.key_preview || "-",
+          ],
         })),
-        null,
+        isAdmin ? (k) => {
+          if (k.status === "revoked") return null;
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = "btn danger sm";
+          b.textContent = "Revoke Key";
+          b.addEventListener("click", async () => {
+            if (!window.confirm(`Revoke offline key ${k.jti}?`)) return;
+            await api(`/api/v1/licenses/offline-keys/${encodeURIComponent(k.id)}/revoke`, { method: "POST", body: { reason: "Revoked from console" } });
+            showToast("Offline key revoked and added to CRL", "ok");
+            await refreshAll();
+          });
+          return b;
+        } : null,
         "No offline license keys issued yet."
       );
     }
@@ -1828,25 +1852,77 @@ async function refreshAll() {
       })));
     }
 
+    if ($("partnerGrantsTable")) {
+      renderTable(
+        $("partnerGrantsTable"),
+        ["Partner", "Customer Org", "Scope", "Expires", "Status"],
+        (grantsRes?.grants || []).map((g) => ({
+          raw: g,
+          cells: [
+            g.partner_org_name || g.partner_org_id,
+            g.customer_org_name || g.customer_org_id,
+            g.scope,
+            String(g.expires_at || "").slice(0, 16).replace("T", " "),
+            g.status || "active",
+          ],
+        })),
+        (g) => {
+          if (g.status !== "active") return null;
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = "btn danger sm";
+          b.textContent = "Revoke";
+          b.addEventListener("click", async () => {
+            await api(`/api/v1/partner-grants/${encodeURIComponent(g.id)}`, { method: "DELETE" });
+            showToast("Partner support grant revoked", "ok");
+            await refreshAll();
+          });
+          return b;
+        },
+        "No partner support grants issued yet."
+      );
+    }
+
     if ($("sharesTable")) {
       renderTable(
         $("sharesTable"),
-        ["Device", "Grantee", "Permissions", "Expires", "Status"],
+        ["Device", "Grantee", "Cameras", "Permissions", "Schedule", "Expires", "Status"],
         (shares.shares || []).map((s) => {
           const dev = devById.get(s.device_id);
+          const chList = Array.isArray(s.allowed_channels) && s.allowed_channels.length && !s.allowed_channels.includes("*")
+            ? s.allowed_channels.join(", ")
+            : "All";
           const perms = [
             s.can_live ? "Live" : "",
             s.can_playback ? "Playback" : "",
             s.can_ptz ? "PTZ" : "",
+            s.can_talk ? "Talk" : "",
+            s.can_export ? "Export" : "",
             s.can_unlock_door ? "Door" : "",
+            s.can_receive_alerts ? "Alerts" : "",
           ].filter(Boolean).join(", ");
+          const sched = s.schedule_json?.start && s.schedule_json?.end
+            ? `${s.schedule_json.start}-${s.schedule_json.end}`
+            : "Always";
+          const st = s.revoked_at ? "Revoked" : (s.paused_at ? "Paused" : "Active");
           return {
             raw: s,
-            cells: [dev?.device_uid || s.device_id, s.grantee_email || s.grantee_user_id, perms || "Live", String(s.expires_at || "").slice(0, 10), s.revoked_at ? "Revoked" : "Active"],
+            cells: [dev?.device_uid || s.device_id, s.grantee_email || s.grantee_user_id, chList, perms || "Live", sched, String(s.expires_at || "").slice(0, 10), st],
           };
         }),
         (s) => {
           if (s.revoked_at) return null;
+          const grp = document.createElement("div");
+          grp.className = "row-gap";
+          const pBtn = document.createElement("button");
+          pBtn.type = "button";
+          pBtn.className = "btn secondary sm";
+          pBtn.textContent = s.paused_at ? "Resume" : "Pause";
+          pBtn.addEventListener("click", async () => {
+            await api(`/api/v1/shares/${encodeURIComponent(s.id)}`, { method: "PATCH", body: { paused: !s.paused_at } });
+            await refreshAll();
+          });
+          grp.appendChild(pBtn);
           const b = document.createElement("button");
           b.type = "button";
           b.className = "btn danger sm";
@@ -1855,8 +1931,40 @@ async function refreshAll() {
             await api(`/api/v1/shares/${encodeURIComponent(s.id)}`, { method: "DELETE" });
             await refreshAll();
           });
+          grp.appendChild(b);
+          return grp;
+        },
+        "No active device shares yet."
+      );
+    }
+
+    if ($("shareInvitesTable")) {
+      renderTable(
+        $("shareInvitesTable"),
+        ["Device", "Recipient", "Channel", "Status", "Expires"],
+        (shareInvs?.invites || []).map((inv) => ({
+          raw: inv,
+          cells: [
+            inv.device_uid || inv.device_id,
+            inv.recipient_email || inv.recipient_phone || "QR Token",
+            inv.delivery_channel || "email",
+            inv.status || "pending",
+            String(inv.expires_at || "").slice(0, 16).replace("T", " "),
+          ],
+        })),
+        (inv) => {
+          if (inv.status !== "pending") return null;
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = "btn danger sm";
+          b.textContent = "Cancel";
+          b.addEventListener("click", async () => {
+            await api(`/api/v1/shares/invites/${encodeURIComponent(inv.id)}`, { method: "DELETE" });
+            await refreshAll();
+          });
           return b;
-        }
+        },
+        "No pending share invitations."
       );
     }
 
@@ -2553,31 +2661,86 @@ $("createPersonForm").addEventListener("submit", async (e) => {
   }
 });
 
+function renderShareChannelPicker() {
+  const box = $("shareChannelsBox");
+  const sel = $("shareDeviceSelect");
+  if (!box || !sel) return;
+  box.textContent = "";
+  const dev = state.devices.find((d) => d.id === sel.value);
+  const cams = Array.isArray(dev?.cached_cameras) ? dev.cached_cameras : [];
+  if (!cams.length) {
+    const sp = document.createElement("span");
+    sp.className = "small muted";
+    sp.textContent = "All channels (no camera snapshot reported yet)";
+    box.appendChild(sp);
+    return;
+  }
+  for (const c of cams) {
+    const lbl = document.createElement("label");
+    lbl.className = "check-row small";
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.value = String(c.id || c.channel);
+    lbl.appendChild(cb);
+    lbl.appendChild(document.createTextNode(` ${c.name || `CH ${c.channel}`}`));
+    box.appendChild(lbl);
+  }
+}
+
+$("shareDeviceSelect")?.addEventListener("change", renderShareChannelPicker);
+$("shareModeSelect")?.addEventListener("change", (e) => {
+  const mode = e.target.value;
+  $("shareEmailWrap")?.classList.toggle("hidden", mode === "qr");
+  const em = $("shareUserEmail");
+  if (em) em.required = mode !== "qr";
+});
+
 $("shareDeviceForm")?.addEventListener("submit", async (e) => {
   e.preventDefault();
   const msgEl = $("shareMsg");
+  const outEl = $("shareInviteOut");
   msgEl.className = "small muted";
-  msgEl.textContent = "Sharing device...";
+  msgEl.textContent = "Saving share...";
+  outEl?.classList.add("hidden");
   try {
     const fd = new FormData(e.target);
     const raw = Object.fromEntries(fd);
-    await api("/api/v1/shares", {
-      method: "POST",
-      body: {
-        deviceId: raw.deviceId,
-        recipientEmail: raw.recipientEmail,
-        canLive: e.target.querySelector('[name="canLive"]').checked,
-        canPlayback: e.target.querySelector('[name="canPlayback"]').checked,
-        canPtz: e.target.querySelector('[name="canPtz"]').checked,
-        canUnlockDoor: e.target.querySelector('[name="canUnlockDoor"]').checked,
-        validHours: Number(raw.validHours || 24),
-      },
-    });
-    msgEl.className = "ok-text";
-    msgEl.textContent = `Device shared with ${raw.recipientEmail}.`;
-    e.target.reset();
-    showToast(`Device shared with ${raw.recipientEmail}`, "ok");
-    closeModal();
+    const mode = raw.shareMode || "direct";
+    const checkedCh = Array.from(e.target.querySelectorAll("#shareChannelsBox input:checked")).map((x) => x.value);
+    const schedule = raw.schedStart && raw.schedEnd
+      ? { days: [0, 1, 2, 3, 4, 5, 6], start: raw.schedStart, end: raw.schedEnd, tzOffsetMin: -new Date().getTimezoneOffset() }
+      : null;
+    const payload = {
+      deviceId: raw.deviceId,
+      recipientEmail: raw.recipientEmail || "",
+      allowedChannels: checkedCh.length ? checkedCh : ["*"],
+      canLive: Boolean(e.target.querySelector('[name="canLive"]')?.checked),
+      canPlayback: Boolean(e.target.querySelector('[name="canPlayback"]')?.checked),
+      canPtz: Boolean(e.target.querySelector('[name="canPtz"]')?.checked),
+      canTalk: Boolean(e.target.querySelector('[name="canTalk"]')?.checked),
+      canExport: Boolean(e.target.querySelector('[name="canExport"]')?.checked),
+      canUnlockDoor: Boolean(e.target.querySelector('[name="canUnlockDoor"]')?.checked),
+      canReceiveAlerts: Boolean(e.target.querySelector('[name="canReceiveAlerts"]')?.checked),
+      validHours: Number(raw.validHours || 24),
+      ...(schedule ? { schedule } : {}),
+    };
+    if (mode === "direct") {
+      await api("/api/v1/shares", { method: "POST", body: payload });
+      msgEl.className = "ok-text";
+      msgEl.textContent = `Device shared with ${raw.recipientEmail}.`;
+      showToast(`Device shared with ${raw.recipientEmail}`, "ok");
+      e.target.reset();
+      closeModal();
+    } else {
+      const r = await api("/api/v1/shares/invite", { method: "POST", body: { ...payload, deliveryChannel: mode } });
+      msgEl.className = "ok-text";
+      msgEl.textContent = mode === "qr" ? "Share QR token generated (expires in 48h)." : `Invitation created for ${raw.recipientEmail}.`;
+      if (outEl && r.inviteToken) {
+        outEl.textContent = `Invite Token:\n${r.inviteToken}\n\nQR Payload:\n${r.qrPayload}`;
+        outEl.classList.remove("hidden");
+      }
+      showToast("Share invitation created", "ok");
+    }
     await refreshAll();
   } catch (err) {
     msgEl.className = "error-text";
@@ -3447,6 +3610,7 @@ $("partnerGrantForm")?.addEventListener("submit", async (e) => {
     });
     msgEl.className = "ok-text";
     msgEl.textContent = `Partner access approved until ${String(res.grant?.expires_at || "").slice(0, 19)}`;
+    await refreshAll();
   } catch (err) {
     msgEl.className = "error-text";
     msgEl.textContent = err.message;
