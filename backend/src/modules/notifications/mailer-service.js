@@ -161,14 +161,20 @@ export function createMailerService({ store, transportImpl = sendRawSmtpMail }) 
   }
 
   function isConfigured() {
+    const bs = store.state.billing_settings || {};
+    if (bs.email_enabled === false) return false;
     const cfg = getEffectiveConfig();
     return Boolean(cfg.host && cfg.fromEmail);
   }
 
-  async function sendMail({ to, subject, text }) {
+  async function sendMail({ to, subject, text, ignoreEnabledFlag = false }) {
+    const bs = store.state.billing_settings || {};
+    if (!ignoreEnabledFlag && bs.email_enabled === false) {
+      return { sent: false, skipped: true, reason: "Email (SMTP) channel is disabled in Notifications & Channels." };
+    }
     const cfg = getEffectiveConfig();
     if (!cfg.host || !cfg.fromEmail) {
-      return { sent: false, skipped: true, reason: "SMTP is not configured." };
+      return { sent: false, skipped: true, reason: "SMTP is not configured. Save SMTP host, port, and sender email first." };
     }
     const res = await transportImpl({
       ...cfg,

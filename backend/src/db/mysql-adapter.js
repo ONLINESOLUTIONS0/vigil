@@ -305,6 +305,8 @@ export async function createMysqlAdapter({
     await safeAddCol("resource_shares", "schedule_json JSON NULL");
     await safeAddCol("resource_shares", "paused_at DATETIME(3) NULL");
     await safeAddCol("resource_shares", "updated_at DATETIME(3) NULL");
+    await safeAddCol("portal_users", "phone VARCHAR(32) NOT NULL DEFAULT ''");
+    await safeAddCol("portal_users", "telegram_chat_id VARCHAR(64) NOT NULL DEFAULT ''");
     try {
       await pool.query(
         "ALTER TABLE partner_support_grants MODIFY COLUMN scope ENUM('health_only','config_read','config_write','firmware_ota','audit_read','live_debug') NOT NULL"
@@ -525,6 +527,8 @@ export async function createMysqlAdapter({
       sites: sites.map((r) => ({ ...r, created_at: toIso(r.created_at) })),
       portal_users: portal_users.map((r) => ({
         ...r,
+        phone: r.phone || "",
+        telegram_chat_id: r.telegram_chat_id || "",
         mfa_enabled: Boolean(r.mfa_enabled),
         must_change_password: Boolean(r.must_change_password),
         locked_until: toIso(r.locked_until),
@@ -713,11 +717,11 @@ export async function createMysqlAdapter({
         );
       } else if (tableName === "portal_users") {
         await conn.execute(
-          `INSERT INTO portal_users (id, org_id, email, full_name, password_hash, role, mfa_enabled, mfa_secret_enc, mfa_pending_secret_enc, mfa_last_step, must_change_password, failed_attempts, locked_until, status, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-           ON DUPLICATE KEY UPDATE org_id=VALUES(org_id), password_hash=VALUES(password_hash), role=VALUES(role), mfa_enabled=VALUES(mfa_enabled), mfa_secret_enc=VALUES(mfa_secret_enc), mfa_pending_secret_enc=VALUES(mfa_pending_secret_enc), mfa_last_step=VALUES(mfa_last_step), must_change_password=VALUES(must_change_password), failed_attempts=VALUES(failed_attempts), locked_until=VALUES(locked_until), status=VALUES(status)`,
+          `INSERT INTO portal_users (id, org_id, email, full_name, phone, telegram_chat_id, password_hash, role, mfa_enabled, mfa_secret_enc, mfa_pending_secret_enc, mfa_last_step, must_change_password, failed_attempts, locked_until, status, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON DUPLICATE KEY UPDATE org_id=VALUES(org_id), phone=VALUES(phone), telegram_chat_id=VALUES(telegram_chat_id), password_hash=VALUES(password_hash), role=VALUES(role), mfa_enabled=VALUES(mfa_enabled), mfa_secret_enc=VALUES(mfa_secret_enc), mfa_pending_secret_enc=VALUES(mfa_pending_secret_enc), mfa_last_step=VALUES(mfa_last_step), must_change_password=VALUES(must_change_password), failed_attempts=VALUES(failed_attempts), locked_until=VALUES(locked_until), status=VALUES(status)`,
           [
-            r.id, r.org_id, r.email, r.full_name, r.password_hash, r.role,
+            r.id, r.org_id, r.email, r.full_name, r.phone || "", r.telegram_chat_id || "", r.password_hash, r.role,
             r.mfa_enabled ? 1 : 0, r.mfa_secret_enc || "", r.mfa_pending_secret_enc || "", Number(r.mfa_last_step ?? -1),
             r.must_change_password ? 1 : 0, Number(r.failed_attempts || 0), toMysqlDt(r.locked_until), r.status || "active", toMysqlDt(r.created_at),
           ]

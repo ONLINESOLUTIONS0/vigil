@@ -9,7 +9,19 @@ const ACCESS_TTL_SEC = 15 * 60; // 15 minutes
 const REFRESH_TTL_MS = 14 * 24 * 60 * 60 * 1000; // 14 days
 const MFA_CHALLENGE_TTL_SEC = 5 * 60;
 
-export function createIamService({ store, secrets, sendOtpHook = null, mailerHook = null }) {
+export function createIamService({ store, secrets, sendOtpHook = null, mailerHook = null, pushService = null }) {
+  function sanitizePhone(raw) {
+    return String(raw || "").trim().replace(/[^\d+]/g, "").slice(0, 32);
+  }
+
+  function phoneMatches(userPhone, inputPhone) {
+    const uDigits = String(userPhone || "").replace(/\D/g, "");
+    const iDigits = String(inputPhone || "").replace(/\D/g, "");
+    if (!uDigits || !iDigits) return false;
+    if (uDigits === iDigits) return true;
+    return uDigits.length >= 10 && iDigits.length >= 10 && uDigits.slice(-10) === iDigits.slice(-10);
+  }
+
   function sanitizeUser(u) {
     if (!u) return null;
     return {
@@ -17,6 +29,8 @@ export function createIamService({ store, secrets, sendOtpHook = null, mailerHoo
       org_id: u.org_id,
       email: u.email,
       full_name: u.full_name,
+      phone: u.phone || "",
+      telegram_chat_id: u.telegram_chat_id || "",
       role: u.role,
       mfa_enabled: Boolean(u.mfa_enabled),
       must_change_password: Boolean(u.must_change_password),
@@ -64,7 +78,7 @@ export function createIamService({ store, secrets, sendOtpHook = null, mailerHoo
     return { claims, user };
   }
 
-  function startRegistration({ email, fullName, password, orgName }, ip = "") {
+  function startRegistration({ email, fullName, password, orgName, phone = "", telegramChatId = "" }, ip = "") {
     const cleanEmail = String(email || "").trim().toLowerCase();
     const cleanName = String(fullName || "").trim();
     const cleanOrg = String(orgName || "").trim() || `${cleanName}'s Organization`;
@@ -96,6 +110,8 @@ export function createIamService({ store, secrets, sendOtpHook = null, mailerHoo
       org_id: orgId,
       email: cleanEmail,
       full_name: cleanName,
+      phone: sanitizePhone(phone),
+      telegram_chat_id: String(telegramChatId || "").trim().slice(0, 64),
       password_hash: hashPassword(password),
       role: "org_owner",
       mfa_enabled: false,
@@ -421,7 +437,7 @@ export function createIamService({ store, secrets, sendOtpHook = null, mailerHoo
     return { status: 201, data: { org } };
   }
 
-  function createUserInOrg(actor, { orgId, email, fullName, password, role = "operator" }, ip = "") {
+  function createUserInOrg(actor, { orgId, email, fullName, password, role = "operator", phone = "", telegramChatId = "" }, ip = "") {
     const targetOrg = orgId || actor.org_id;
     if (!store.assertRecordScope({ org_id: targetOrg }, actor)) {
       return { status: 403, error: "Cross-tenant user creation denied." };
@@ -453,6 +469,8 @@ export function createIamService({ store, secrets, sendOtpHook = null, mailerHoo
       org_id: targetOrg,
       email: cleanEmail,
       full_name: String(fullName || cleanEmail.split("@")[0]).trim(),
+      phone: sanitizePhone(phone),
+      telegram_chat_id: String(telegramChatId || "").trim().slice(0, 64),
       password_hash: hashPassword(password),
       role,
       mfa_enabled: false,
@@ -543,7 +561,31 @@ export function createIamService({ store, secrets, sendOtpHook = null, mailerHoo
     return { status: 200, data: { ok: true, grant } };
   }
 
-  function registerMobileAccount({ email, name, fullName, password, otp, orgName }, ip = "") {
+  function updateUserContacts(actor, userId, { phone, telegramChatId, telegram_chat_id } = {}, ip = "") {
+    const user = store.state.portal_users.find((u) => u.id === userId);
+    if (!user) return { status: 404, error: "User not found." };
+    const isSelf = actor.id === user.id;
+    const canManage = isSelf
+      || actor.role === "super_admin"
+      || (["partner_admin", "org_owner"].includes(actor.role) && store.assertRecordScope({ org_id: user.org_id }, actor));
+    if (!canManage) return { status: 403, error: "Insufficient privileges to update user contacts." };
+    if (phone !== undefined) user.phone = sanitizePhone(phone);
+    const tgVal = telegramChatId ?? telegram_chat_id;
+    if (tgVal !== undefined) user.telegram_chat_id = String(tgVal || "").trim().slice(0, 64);
+    store.markDirty("portal_users");
+    appendAuditEntry(store, {
+      orgId: user.org_id,
+      actorUserId: actor.id,
+      actorEmail: actor.email,
+      actorIp: ip,
+      action: "user_contacts_update",
+      targetRef: user.id,
+      outcome: "success",
+    });
+    return { status: 200, data: { ok: true, user: sanitizeUser(user) } };
+  }
+
+  function registerMobileAccount({ email, name, fullName, password, otp, orgName, phone = "", telegramChatId = "" }, ip = "") {
     if (otp) {
       return verifyRegistrationOtp({ email, otp }, ip);
     }
@@ -563,7 +605,7 @@ export function createIamService({ store, secrets, sendOtpHook = null, mailerHoo
     const mailerActive = Boolean(sendOtpHook) || Boolean(mailerHook?.isConfigured?.());
     const requireOtp = mailerActive || process.env.VIGIL_MOBILE_REQUIRE_OTP === "1";
     if (requireOtp) {
-      return startRegistration({ email: cleanEmail, fullName: cleanName, password, orgName: cleanOrg }, ip);
+      return startRegistration({ email: cleanEmail, fullName: cleanName, password, orgName: cleanOrg, phone, telegramChatId }, ip);
     }
 
     const orgId = crypto.randomUUID();
@@ -583,6 +625,8 @@ export function createIamService({ store, secrets, sendOtpHook = null, mailerHoo
       org_id: orgId,
       email: cleanEmail,
       full_name: cleanName,
+      phone: sanitizePhone(phone),
+      telegram_chat_id: String(telegramChatId || "").trim().slice(0, 64),
       password_hash: hashPassword(password),
       role: "org_owner",
       mfa_enabled: false,
@@ -612,49 +656,128 @@ export function createIamService({ store, secrets, sendOtpHook = null, mailerHoo
     return { status: 201, data: { ok: true, user: sanitizeUser(user), ...tokens } };
   }
 
-  function requestPasswordReset({ email }, ip = "") {
-    const cleanEmail = String(email || "").trim().toLowerCase();
-    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-      return { status: 400, error: "Valid email address is required." };
+  function findUserForOtp({ identifier = "", email = "", phone = "", channel = "email" }) {
+    const raw = String(identifier || email || phone || "").trim();
+    if (!raw) return null;
+    const lower = raw.toLowerCase();
+    if (lower.includes("@")) {
+      return store.state.portal_users.find((u) => u.email === lower && u.status === "active") || null;
     }
-    const mailerActive = Boolean(sendOtpHook) || Boolean(mailerHook?.isConfigured?.());
-    const requireDelivery = !mailerActive && process.env.VIGIL_EXPOSE_TEST_OTP !== "1";
-    if (requireDelivery) {
-      return { status: 503, error: "Email OTP delivery is not configured on this portal. Contact your administrator." };
+    if (channel === "telegram") {
+      return store.state.portal_users.find((u) => String(u.telegram_chat_id || "").trim() === raw && u.status === "active") || null;
     }
-    const user = store.state.portal_users.find((u) => u.email === cleanEmail && u.status === "active");
+    if (channel === "sms" || channel === "whatsapp") {
+      return store.state.portal_users.find((u) => phoneMatches(u.phone, raw) && u.status === "active") || null;
+    }
+    return store.state.portal_users.find(
+      (u) => u.status === "active" && (u.email === lower || phoneMatches(u.phone, raw) || String(u.telegram_chat_id || "").trim() === raw)
+    ) || null;
+  }
+
+  function requestPasswordReset({ email = "", identifier = "", phone = "", channel = "email" }, ip = "") {
+    const ch = String(channel || "email").trim().toLowerCase();
+    if (!["email", "sms", "whatsapp", "telegram"].includes(ch)) {
+      return { status: 400, error: "Unsupported OTP channel. Use email, sms, whatsapp, or telegram." };
+    }
+    const rawTarget = String(identifier || email || phone || "").trim();
+    if (ch === "email") {
+      if (!rawTarget || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawTarget.toLowerCase())) {
+        return { status: 400, error: "Valid email address is required." };
+      }
+    } else if (!rawTarget || rawTarget.length < 4) {
+      return { status: 400, error: `Valid ${ch === "telegram" ? "email or Telegram Chat ID" : "email or mobile number"} is required.` };
+    }
+
+    const exposeTest = process.env.VIGIL_EXPOSE_TEST_OTP === "1";
+    if (ch === "email") {
+      const mailerActive = Boolean(sendOtpHook) || Boolean(mailerHook?.isConfigured?.());
+      if (!mailerActive && !exposeTest) {
+        return { status: 503, error: "Email OTP delivery is not configured on this portal. Contact your administrator (Notifications & Channels)." };
+      }
+    } else if (ch === "sms") {
+      if (!pushService?.isSmsConfigured?.() && !exposeTest) {
+        return { status: 503, error: "SMS OTP delivery is not enabled on this portal. Contact your administrator (Notifications & Channels)." };
+      }
+    } else if (ch === "whatsapp") {
+      if (!pushService?.isWhatsappConfigured?.() && !exposeTest) {
+        return { status: 503, error: "WhatsApp OTP delivery is not enabled on this portal. Contact your administrator (Notifications & Channels)." };
+      }
+    } else if (ch === "telegram") {
+      if (!pushService?.isTelegramOtpConfigured?.() && !exposeTest) {
+        return { status: 503, error: "Telegram OTP delivery is not enabled on this portal. Contact your administrator (Notifications & Channels)." };
+      }
+    }
+
+    const genericMsg = "If a matching account exists with this channel configured, a 6-digit OTP has been sent.";
+    const user = findUserForOtp({ identifier: rawTarget, email, phone, channel: ch });
     if (!user) {
-      return { status: 200, data: { ok: true, message: "If an account exists, a 6-digit OTP has been sent." } };
+      return { status: 200, data: { ok: true, channel: ch, message: genericMsg } };
     }
+    const deliveryTarget = ch === "email"
+      ? user.email
+      : (ch === "telegram" ? String(user.telegram_chat_id || "").trim() : String(user.phone || "").trim());
+    if (!deliveryTarget && !exposeTest) {
+      appendAuditEntry(store, {
+        orgId: user.org_id,
+        actorUserId: user.id,
+        actorEmail: user.email,
+        actorIp: ip,
+        action: "password_reset_otp_skipped",
+        targetRef: user.id,
+        outcome: "skipped",
+        details: { channel: ch, reason: "recipient_contact_missing" },
+      });
+      return { status: 200, data: { ok: true, channel: ch, message: genericMsg } };
+    }
+
     const otpCode = String(crypto.randomInt(100000, 999999));
-    store.state.otp_challenges = store.state.otp_challenges.filter((c) => c.email !== cleanEmail);
+    store.state.otp_challenges = store.state.otp_challenges.filter((c) => c.email !== user.email && c.user_id !== user.id);
     store.state.otp_challenges.push({
       id: crypto.randomUUID(),
-      email: cleanEmail,
+      email: user.email,
       user_id: user.id,
+      channel: ch,
       otp_hash: sha256Hex(otpCode),
       attempts: 0,
       expires_at: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
     });
     store.markDirty("otp_challenges");
-    if (sendOtpHook) Promise.resolve(sendOtpHook(cleanEmail, otpCode, "reset")).catch(() => {});
-    else if (mailerHook?.isConfigured?.()) Promise.resolve(mailerHook.sendOtpEmail(cleanEmail, otpCode, "reset")).catch(() => {});
-    appendAuditEntry(store, { orgId: user.org_id, actorUserId: user.id, actorEmail: cleanEmail, actorIp: ip, action: "password_reset_otp_request", targetRef: user.id, outcome: "success" });
+    if (ch === "email") {
+      if (sendOtpHook) Promise.resolve(sendOtpHook(user.email, otpCode, "reset")).catch(() => {});
+      else if (mailerHook?.isConfigured?.()) Promise.resolve(mailerHook.sendOtpEmail(user.email, otpCode, "reset")).catch(() => {});
+    } else if (pushService && deliveryTarget) {
+      Promise.resolve(pushService.sendOtp({ channel: ch, recipient: deliveryTarget, otpCode, purpose: "reset" })).catch(() => {});
+    }
+    appendAuditEntry(store, {
+      orgId: user.org_id,
+      actorUserId: user.id,
+      actorEmail: user.email,
+      actorIp: ip,
+      action: "password_reset_otp_request",
+      targetRef: user.id,
+      outcome: "success",
+      details: { channel: ch },
+    });
     return {
       status: 200,
       data: {
         ok: true,
-        message: "If an account exists, a 6-digit OTP has been sent.",
-        ...(process.env.VIGIL_EXPOSE_TEST_OTP === "1" ? { devOtp: otpCode } : {}),
+        channel: ch,
+        message: genericMsg,
+        ...(exposeTest ? { devOtp: otpCode } : {}),
       },
     };
   }
 
-  function resetPasswordWithOtp({ email, otp, newPassword }, ip = "") {
-    const cleanEmail = String(email || "").trim().toLowerCase();
+  function resetPasswordWithOtp({ email = "", identifier = "", phone = "", otp, newPassword }, ip = "") {
+    const rawTarget = String(identifier || email || phone || "").trim();
+    const cleanEmail = rawTarget.toLowerCase();
     const check = validatePasswordStrength(newPassword);
     if (!check.ok) return { status: 400, error: check.error };
-    const challenge = store.state.otp_challenges.find((c) => c.email === cleanEmail);
+    const matchedUser = findUserForOtp({ identifier: rawTarget, email, phone, channel: "any" });
+    const challenge = store.state.otp_challenges.find(
+      (c) => c.email === cleanEmail || (matchedUser && c.user_id === matchedUser.id)
+    );
     if (!challenge) return { status: 400, error: "No pending reset challenge found." };
     if (Date.now() > Date.parse(challenge.expires_at)) return { status: 400, error: "OTP has expired." };
     challenge.attempts += 1;
@@ -774,6 +897,7 @@ export function createIamService({ store, secrets, sendOtpHook = null, mailerHoo
     changePassword,
     createOrganization,
     createUserInOrg,
+    updateUserContacts,
     updateOrgBranding,
     createSupportGrant,
     listSupportGrants,

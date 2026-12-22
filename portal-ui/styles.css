@@ -591,33 +591,44 @@ input:focus, select:focus, textarea:focus, button:focus-visible, a:focus-visible
   backdrop-filter: blur(3px);
   z-index: 40;
 }
-.nav-list { display: flex; flex-direction: column; gap: 4px; flex: 1; }
+.nav-list { display: flex; flex-direction: column; gap: 3px; flex: 1; }
+.sidebar-search-wrap { padding: 2px 0 4px; }
+.sidebar-search {
+  width: 100%;
+  padding: 7px 10px;
+  font-size: 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: #08101e;
+  color: var(--text);
+}
 .nav-group-label {
-  padding: 12px 10px 4px;
-  font-size: 10.5px;
+  padding: 10px 10px 3px;
+  font-size: 10px;
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.08em;
   color: #6b81a4;
 }
-.nav-group-label:first-child { padding-top: 4px; }
+.nav-group-label:first-child { padding-top: 2px; }
 .nav-btn {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 9px;
   width: 100%;
-  min-height: 40px;
+  min-height: 35px;
   background: transparent;
   border: 1px solid transparent;
   color: var(--muted);
   text-align: left;
-  padding: 9px 11px;
+  padding: 7px 10px;
   border-radius: var(--radius-sm);
   cursor: pointer;
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 500;
   transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
 }
+.nav-btn.hidden, .nav-group-label.hidden { display: none; }
 .nav-btn svg { flex-shrink: 0; opacity: 0.82; }
 .nav-btn:hover { background: rgba(26, 39, 61, 0.7); color: var(--text); }
 .nav-btn.active {
@@ -792,6 +803,61 @@ input:focus, select:focus, textarea:focus, button:focus-visible, a:focus-visible
 .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 16px; }
 .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 16px; }
 .grid-2 > *, .grid-3 > * { min-width: 0; }
+
+/* ---------- Notifications & Channel Cards ---------- */
+.channel-status-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
+  gap: 14px;
+}
+.channel-card {
+  background: #0b1322;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 15px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.channel-card.is-ready {
+  border-color: rgba(16, 185, 129, 0.45);
+  background: linear-gradient(180deg, rgba(16, 185, 129, 0.06), #0b1322 52%);
+}
+.channel-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.channel-card-head strong { font-size: 14px; color: var(--text); }
+.channel-card p { margin: 0; font-size: 12px; color: var(--muted); line-height: 1.45; }
+.channel-card-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: auto; }
+.forgot-channel-bar { display: flex; flex-wrap: wrap; gap: 6px; }
+.forgot-channel-pill {
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: #0a1220;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.forgot-channel-pill.active, .forgot-channel-pill:hover {
+  border-color: var(--accent);
+  background: rgba(56, 189, 248, 0.16);
+  color: #fff;
+}
+.notice-banner {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(245, 158, 11, 0.4);
+  background: rgba(245, 158, 11, 0.08);
+  color: #fde68a;
+  font-size: 12px;
+  line-height: 1.45;
+}
 
 /* ---------- Slide-Over Device Inspector Drawer ---------- */
 .drawer-overlay {

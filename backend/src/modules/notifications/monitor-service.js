@@ -108,7 +108,15 @@ export function createNotificationMonitorService({ store, mailer, pushService = 
 
   async function runHealthAlertSweep({ nowMs = Date.now(), actor = null, ip = "" } = {}) {
     const bs = store.state.billing_settings || {};
-    const hasAltChannel = Boolean(pushService && (bs.telegram_chat_id || bs.webhook_url || (store.state.push_tokens || []).length));
+    const hasAltChannel = Boolean(
+      pushService && (
+        pushService.isTelegramConfigured?.()
+        || pushService.isWebhookConfigured?.()
+        || (pushService.isSmsConfigured?.() && bs.sms_alert_to)
+        || (pushService.isWhatsappConfigured?.() && bs.whatsapp_alert_to)
+        || (bs.fcm_enabled !== false && (store.state.push_tokens || []).length)
+      )
+    );
     if (bs.enable_health_alerts === false || (!mailer?.isConfigured?.() && !hasAltChannel)) {
       return { checked: 0, sent: 0, skipped: true };
     }
@@ -151,8 +159,11 @@ export function createNotificationMonitorService({ store, mailer, pushService = 
             try { await mailer.sendDeviceHealthAlertEmail({ to: recTo, deviceUid: dev.device_uid, siteName: tel.site_name || dev.device_uid, alerts: recAlert }); } catch {}
           }
           if (pushService) {
-            await pushService.dispatchTelegramAlert(`✅ [Vigil] ${tel.site_name || dev.device_uid} (${dev.device_uid}) is BACK ONLINE.`);
+            const recMsg = `✅ [Vigil] ${tel.site_name || dev.device_uid} (${dev.device_uid}) is BACK ONLINE.`;
+            await pushService.dispatchTelegramAlert(recMsg);
             await pushService.dispatchSignedWebhook({ event: "device_recovery", device_uid: dev.device_uid, site_name: tel.site_name || dev.device_uid });
+            if (bs.sms_alert_to) await pushService.dispatchSmsMessage({ to: bs.sms_alert_to, text: recMsg, purpose: "recovery" });
+            if (bs.whatsapp_alert_to) await pushService.dispatchWhatsappMessage({ to: bs.whatsapp_alert_to, text: recMsg, purpose: "recovery" });
             await pushService.dispatchDeviceAlert(dev, { eventType: "recovery", title: "NVR Back Online", body: `${tel.site_name || dev.device_uid} is online again.` });
           }
           dev.telemetry_json = { ...(dev.telemetry_json || {}), offline_alert_sent: false, last_recovered_at: new Date(nowMs).toISOString() };
@@ -207,10 +218,13 @@ export function createNotificationMonitorService({ store, mailer, pushService = 
         }
         if (pushService) {
           const summaryTxt = alerts.map((a) => `${a.title}: ${a.detail}`).join(" | ");
-          const tg = await pushService.dispatchTelegramAlert(`⚠️ [Vigil] ${tel.site_name || dev.device_uid} (${dev.device_uid}): ${summaryTxt}`);
+          const fullMsg = `⚠️ [Vigil] ${tel.site_name || dev.device_uid} (${dev.device_uid}): ${summaryTxt}`;
+          const tg = await pushService.dispatchTelegramAlert(fullMsg);
           const wh = await pushService.dispatchSignedWebhook({ event: "device_health_alert", device_uid: dev.device_uid, site_name: tel.site_name || dev.device_uid, alerts });
+          const sm = bs.sms_alert_to ? await pushService.dispatchSmsMessage({ to: bs.sms_alert_to, text: fullMsg, purpose: "alert" }) : { sent: false };
+          const wa = bs.whatsapp_alert_to ? await pushService.dispatchWhatsappMessage({ to: bs.whatsapp_alert_to, text: fullMsg, purpose: "alert" }) : { sent: false };
           const ps = await pushService.dispatchDeviceAlert(dev, { eventType: "offline", title: `NVR Alert: ${tel.site_name || dev.device_uid}`, body: summaryTxt });
-          if (tg?.sent || wh?.sent || ps?.sent > 0) delivered = true;
+          if (tg?.sent || wh?.sent || sm?.sent || wa?.sent || ps?.sent > 0) delivered = true;
         }
         if (delivered) {
           dev.telemetry_json = {

@@ -92,6 +92,9 @@ const state = {
   actingOrgId: "",
   lastLoginPass: "",
   activeTab: "overview",
+  activeSubtab: "",
+  authOptions: { channels: [], defaultChannel: "email", anyEnabled: false },
+  selectedResetChannel: "email",
   devices: [],
   sites: [],
   users: [],
@@ -171,6 +174,7 @@ const MODAL_META = {
   modalChannelSlab: { title: "Add / Edit Channel Pricing Slab" },
   invoiceModal: { title: "License Invoice & Activation Certificate", wide: true },
   modalCreateUser: { title: "Provision Portal Operator / User" },
+  modalUserContacts: { title: "Update User OTP Contact Channels" },
   modalShareDevice: { title: "Share Device / NVR Access" },
   modalCreateOrg: { title: "Create Customer or Partner Organization" },
   modalPartnerGrant: { title: "Approve Temporary Partner Support Access" },
@@ -548,6 +552,16 @@ function switchTab(tabId, subtabId = null) {
     users: ["admin", "users"],
     orgs: ["admin", "orgs"],
     security: ["admin", "security"],
+    smtp: ["notifications", "email"],
+    messaging: ["notifications", "messaging"],
+  };
+  const defaultSubs = {
+    devices: "all",
+    acs: "doors",
+    licensing: "online",
+    billing: "orders",
+    notifications: "channels",
+    admin: "users",
   };
   let resolvedTab = tabId;
   let resolvedSub = subtabId;
@@ -555,14 +569,18 @@ function switchTab(tabId, subtabId = null) {
     [resolvedTab, resolvedSub] = aliasMap[tabId];
   }
   if (!resolvedTab) return;
+  if (!resolvedSub && defaultSubs[resolvedTab]) resolvedSub = defaultSubs[resolvedTab];
   const targetPanel = $(`tab-${resolvedTab}`);
   if (!targetPanel) return;
 
   state.activeTab = resolvedTab;
+  state.activeSubtab = resolvedSub || "";
   let activeLabel = "";
 
   document.querySelectorAll(".nav-btn").forEach((b) => {
-    const isMatch = b.dataset.tab === resolvedTab;
+    const tabMatch = b.dataset.tab === resolvedTab;
+    const subMatch = b.dataset.subtab ? b.dataset.subtab === resolvedSub : true;
+    const isMatch = tabMatch && subMatch;
     b.classList.toggle("active", isMatch);
     if (isMatch) {
       activeLabel = b.querySelector("span")?.textContent?.trim() || b.textContent.trim();
@@ -574,6 +592,7 @@ function switchTab(tabId, subtabId = null) {
   if (activeLabel) $("tabTitle").textContent = activeLabel;
 
   if (resolvedSub) switchSubTab(resolvedTab, resolvedSub);
+  if (resolvedTab === "notifications") refreshNotificationsConsole().catch(() => {});
 
   const bottomBtns = document.querySelectorAll("#mobileBottomNav .bottom-nav-btn");
   let matchedBottom = false;
@@ -1215,22 +1234,40 @@ function renderUsersSection() {
     return hay.includes(q);
   });
 
+  const isAdmin = ["super_admin", "partner_admin", "org_owner"].includes(state.user?.role);
   renderTable(
     $("usersTable"),
-    ["Full Name", "Email", "Role", "Organization", "Connected NVR(s)", "Status", "MFA"],
-    filtered.map((u) => ({
-      raw: u,
-      cells: [
-        u.full_name || "-",
-        u.email,
-        formatRoleLabel(u.role),
-        u.org_name || "-",
-        buildUserNvrsNode(u),
-        u.status === "pending_verification" ? "Pending" : (u.status === "active" ? "Active" : "Suspended"),
-        u.mfa_enabled ? "Enabled" : "Off",
-      ],
-    })),
-    null,
+    ["Full Name", "Email & OTP Contacts", "Role", "Organization", "Connected NVR(s)", "Status", "MFA"],
+    filtered.map((u) => {
+      const contactParts = [u.phone ? `Mob: ${u.phone}` : "", u.telegram_chat_id ? `TG: ${u.telegram_chat_id}` : ""].filter(Boolean).join(" · ");
+      return {
+        raw: u,
+        cells: [
+          u.full_name || "-",
+          buildTextStack(u.email, contactParts || "Email only"),
+          formatRoleLabel(u.role),
+          u.org_name || "-",
+          buildUserNvrsNode(u),
+          u.status === "pending_verification" ? "Pending" : (u.status === "active" ? "Active" : "Suspended"),
+          u.mfa_enabled ? "Enabled" : "Off",
+        ],
+      };
+    }),
+    isAdmin ? (u) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "btn secondary sm";
+      b.textContent = "Contacts";
+      b.addEventListener("click", () => {
+        if ($("editContactUserId")) $("editContactUserId").value = u.id;
+        if ($("editContactUserLabel")) $("editContactUserLabel").textContent = `${u.full_name || u.email} (${u.email})`;
+        if ($("editContactPhone")) $("editContactPhone").value = u.phone || "";
+        if ($("editContactTelegram")) $("editContactTelegram").value = u.telegram_chat_id || "";
+        if ($("editContactMsg")) $("editContactMsg").textContent = "";
+        openModal("modalUserContacts", `OTP Contacts · ${u.email}`);
+      });
+      return b;
+    } : null,
     "No users match the current filter."
   );
 
@@ -1339,6 +1376,13 @@ async function refreshAll() {
     const activeVdpCalls = (vdp.calls || []).filter((c) => c.status === "ring").length;
     const activeLicCount = state.licenses.filter((l) => l.status === "active").length;
 
+    const setBadge = (name, val) => {
+      document.querySelectorAll(`[data-badge="${name}"]`).forEach((el) => { el.textContent = String(val); });
+    };
+    setBadge("devices", state.devices.length);
+    setBadge("nvrs", nvrs.length);
+    setBadge("other", otherDevices.length);
+    setBadge("users", state.users.length);
     if ($("navCountDevices")) $("navCountDevices").textContent = String(state.devices.length);
     if ($("fleetTabCount")) $("fleetTabCount").textContent = String(state.devices.length);
     if ($("navCountNvrs")) $("navCountNvrs").textContent = String(nvrs.length);
@@ -2330,6 +2374,65 @@ $("rotatePwForm").addEventListener("submit", async (e) => {
   }
 });
 
+function renderForgotChannels() {
+  const bar = $("forgotChannelBar");
+  const hint = $("forgotChannelHint");
+  const empty = $("forgotEmptyNotice");
+  const label = $("forgotInputLabel");
+  const input = $("forgotEmailInput");
+  const sendBtn = $("forgotSendBtn");
+  const channels = Array.isArray(state.authOptions?.channels) ? state.authOptions.channels : [];
+  if (!bar) return;
+
+  bar.textContent = "";
+  if (!channels.length) {
+    bar.classList.add("hidden");
+    if (empty) {
+      empty.textContent = "No OTP delivery channel is enabled yet on this portal. Please contact the administrator to configure Email (SMTP), SMS, WhatsApp, or Telegram in Notifications & Channels.";
+      empty.classList.remove("hidden");
+    }
+    if (hint) hint.textContent = "";
+    if (sendBtn) sendBtn.disabled = true;
+    return;
+  }
+  if (empty) empty.classList.add("hidden");
+  if (sendBtn) sendBtn.disabled = false;
+  if (!channels.some((c) => c.id === state.selectedResetChannel)) {
+    state.selectedResetChannel = channels[0].id;
+  }
+  const active = channels.find((c) => c.id === state.selectedResetChannel) || channels[0];
+  bar.classList.toggle("hidden", channels.length <= 1);
+  for (const ch of channels) {
+    const pill = document.createElement("button");
+    pill.type = "button";
+    pill.className = `forgot-channel-pill${ch.id === active.id ? " active" : ""}`;
+    pill.textContent = ch.label;
+    pill.addEventListener("click", () => {
+      state.selectedResetChannel = ch.id;
+      renderForgotChannels();
+    });
+    bar.appendChild(pill);
+  }
+  if (hint) hint.textContent = active.hint || "";
+  if (label) label.textContent = active.inputLabel || "Account Email";
+  if (input) {
+    input.type = active.inputType || "text";
+    input.placeholder = active.placeholder || "user@company.com";
+  }
+}
+
+async function loadPublicAuthOptions() {
+  try {
+    const res = await fetch("/api/public/auth-options", { credentials: "same-origin" });
+    const data = await res.json().catch(() => null);
+    if (res.ok && data?.ok) {
+      state.authOptions = data;
+      state.selectedResetChannel = data.defaultChannel || "email";
+    }
+  } catch {}
+  renderForgotChannels();
+}
+
 $("openForgotPwBtn")?.addEventListener("click", () => {
   $("authError").classList.add("hidden");
   $("loginForm").classList.add("hidden");
@@ -2337,6 +2440,7 @@ $("openForgotPwBtn")?.addEventListener("click", () => {
   if ($("loginEmail").value && !$("forgotEmailInput").value) {
     $("forgotEmailInput").value = $("loginEmail").value;
   }
+  loadPublicAuthOptions();
 });
 
 $("backToLoginBtn")?.addEventListener("click", () => {
@@ -2347,15 +2451,17 @@ $("backToLoginBtn")?.addEventListener("click", () => {
 $("forgotRequestForm")?.addEventListener("submit", async (e) => {
   e.preventDefault();
   const msgEl = $("forgotReqMsg");
+  const channel = state.selectedResetChannel || "email";
+  const identifier = $("forgotEmailInput").value.trim();
   msgEl.className = "small muted";
-  msgEl.textContent = "Sending OTP to your email...";
+  msgEl.textContent = `Sending OTP via ${channel.toUpperCase()}...`;
   try {
     const res = await api("/api/v1/auth/forgot-password", {
       method: "POST",
-      body: { email: $("forgotEmailInput").value.trim() },
+      body: { channel, identifier, email: identifier },
     });
     msgEl.className = "ok-text";
-    msgEl.textContent = res.message || "If the account exists, a 6-digit OTP has been emailed.";
+    msgEl.textContent = res.message || `If the account exists, a 6-digit OTP has been sent via ${channel.toUpperCase()}.`;
   } catch (err) {
     msgEl.className = "error-text";
     msgEl.textContent = err.message;
@@ -2365,20 +2471,23 @@ $("forgotRequestForm")?.addEventListener("submit", async (e) => {
 $("forgotResetForm")?.addEventListener("submit", async (e) => {
   e.preventDefault();
   const msgEl = $("forgotResetMsg");
+  const identifier = $("forgotEmailInput").value.trim();
   msgEl.className = "small muted";
   msgEl.textContent = "Verifying OTP & resetting password...";
   try {
     await api("/api/v1/auth/reset-password", {
       method: "POST",
       body: {
-        email: $("forgotEmailInput").value.trim(),
+        channel: state.selectedResetChannel || "email",
+        identifier,
+        email: identifier,
         otp: $("resetOtpInput").value.trim(),
         newPassword: $("resetNewPwInput").value,
       },
     });
     msgEl.className = "ok-text";
     msgEl.textContent = "Password updated! Returning to Sign In...";
-    $("loginEmail").value = $("forgotEmailInput").value.trim();
+    if (identifier.includes("@")) $("loginEmail").value = identifier;
     setTimeout(() => {
       $("forgotPwBox")?.classList.add("hidden");
       $("loginForm").classList.remove("hidden");
@@ -2433,7 +2542,46 @@ desktopMq.addEventListener?.("change", (e) => {
 $("navMenu").addEventListener("click", (e) => {
   const btn = e.target.closest(".nav-btn");
   if (!btn) return;
-  switchTab(btn.dataset.tab);
+  switchTab(btn.dataset.tab, btn.dataset.subtab || null);
+});
+
+$("sidebarSearchInput")?.addEventListener("input", (e) => {
+  const q = String(e.target.value || "").trim().toLowerCase();
+  const menu = $("navMenu");
+  if (!menu) return;
+  const btns = [...menu.querySelectorAll(".nav-btn")];
+  const groupVisible = new Map();
+  for (const b of btns) {
+    const label = b.textContent.toLowerCase();
+    const match = !q || label.includes(q);
+    b.classList.toggle("hidden", !match);
+    if (match && b.dataset.group) groupVisible.set(b.dataset.group, true);
+  }
+  menu.querySelectorAll(".nav-group-label").forEach((lbl) => {
+    lbl.classList.toggle("hidden", Boolean(q) && !groupVisible.get(lbl.dataset.group));
+  });
+});
+
+$("userContactsForm")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const uid = $("editContactUserId")?.value || "";
+  const msgEl = $("editContactMsg");
+  if (!uid) return;
+  if (msgEl) { msgEl.className = "small muted"; msgEl.textContent = "Saving contact channels..."; }
+  try {
+    await api(`/api/v1/users/${encodeURIComponent(uid)}/contacts`, {
+      method: "PUT",
+      body: {
+        phone: $("editContactPhone")?.value.trim() || "",
+        telegramChatId: $("editContactTelegram")?.value.trim() || "",
+      },
+    });
+    showToast("User OTP contact channels saved", "ok");
+    closeModal();
+    await refreshAll();
+  } catch (err) {
+    if (msgEl) { msgEl.className = "error-text"; msgEl.textContent = err.message; }
+  }
 });
 
 $("mobileBottomNav")?.addEventListener("click", (e) => {
@@ -2853,6 +3001,130 @@ $("shareDeviceForm")?.addEventListener("submit", async (e) => {
   }
 });
 
+function setBadgePill(elId, ready, enabled, readyText = "Active", disabledText = "Disabled", missingText = "Incomplete") {
+  const el = $(elId);
+  if (!el) return;
+  if (ready) {
+    el.textContent = readyText;
+    el.className = "pill-badge ok";
+  } else if (enabled) {
+    el.textContent = missingText;
+    el.className = "pill-badge warn";
+  } else {
+    el.textContent = disabledText;
+    el.className = "pill-badge";
+  }
+}
+
+function populateNotificationsConfig(c) {
+  if (!c) return;
+  if ($("cfgEmailEnabled")) $("cfgEmailEnabled").checked = c.emailEnabled !== false;
+  if ($("cfgSmtpHost")) $("cfgSmtpHost").value = c.smtpHost || "";
+  if ($("cfgSmtpPort")) $("cfgSmtpPort").value = String(c.smtpPort || 587);
+  if ($("cfgSmtpSecure")) $("cfgSmtpSecure").value = c.smtpSecure || "starttls";
+  if ($("cfgSmtpUser")) $("cfgSmtpUser").value = c.smtpUser || "";
+  if ($("smtpPassStatus")) $("smtpPassStatus").textContent = c.hasSmtpPass ? (c.smtpConfigured ? "(Saved · Active)" : "(Saved)") : "(Not set)";
+  if ($("cfgSmtpFromName")) $("cfgSmtpFromName").value = c.smtpFromName || "Vigil Portal";
+  if ($("cfgSmtpFromEmail")) $("cfgSmtpFromEmail").value = c.smtpFromEmail || "";
+
+  if ($("cfgSmsEnabled")) $("cfgSmsEnabled").checked = Boolean(c.smsEnabled);
+  if ($("cfgSmsProvider")) $("cfgSmsProvider").value = c.smsProvider || "generic_http";
+  if ($("cfgSmsApiUrl")) $("cfgSmsApiUrl").value = c.smsApiUrl || "";
+  if ($("smsKeyStatus")) $("smsKeyStatus").textContent = c.hasSmsApiKey ? "(Saved)" : "(Not set)";
+  if ($("cfgSmsSenderId")) $("cfgSmsSenderId").value = c.smsSenderId || "";
+  if ($("cfgSmsDltTemplateId")) $("cfgSmsDltTemplateId").value = c.smsDltTemplateId || "";
+  if ($("cfgSmsAlertTo")) $("cfgSmsAlertTo").value = c.smsAlertTo || "";
+
+  if ($("cfgWhatsappEnabled")) $("cfgWhatsappEnabled").checked = Boolean(c.whatsappEnabled);
+  if ($("cfgWhatsappProvider")) $("cfgWhatsappProvider").value = c.whatsappProvider || "meta_cloud";
+  if ($("cfgWhatsappPhoneId")) $("cfgWhatsappPhoneId").value = c.whatsappPhoneId || "";
+  if ($("cfgWhatsappApiUrl")) $("cfgWhatsappApiUrl").value = c.whatsappApiUrl || "";
+  if ($("waTokenStatus")) $("waTokenStatus").textContent = c.hasWhatsappToken ? "(Saved)" : "(Not set)";
+  if ($("cfgWhatsappTemplateName")) $("cfgWhatsappTemplateName").value = c.whatsappTemplateName || "";
+  if ($("cfgWhatsappAlertTo")) $("cfgWhatsappAlertTo").value = c.whatsappAlertTo || "";
+
+  if ($("cfgTgEnabled")) $("cfgTgEnabled").checked = Boolean(c.telegramEnabled);
+  if ($("cfgTgOtpEnabled")) $("cfgTgOtpEnabled").checked = c.telegramOtpEnabled !== false;
+  if ($("cfgTgBotUsername")) $("cfgTgBotUsername").value = c.telegramBotUsername || "";
+  if ($("cfgTgChatId")) $("cfgTgChatId").value = c.telegramChatId || "";
+  if ($("tgTokenStatus")) $("tgTokenStatus").textContent = c.hasTelegramToken ? "(Saved)" : "(Not set)";
+
+  if ($("cfgWebhookEnabled")) $("cfgWebhookEnabled").checked = Boolean(c.webhookEnabled);
+  if ($("cfgWebhookUrl")) $("cfgWebhookUrl").value = c.webhookUrl || "";
+  if ($("whSecretStatus")) $("whSecretStatus").textContent = c.hasWebhookSecret ? "(Saved)" : "(Not set)";
+
+  if ($("cfgFcmEnabled")) $("cfgFcmEnabled").checked = c.fcmEnabled !== false;
+  if ($("fcmKeyStatus")) $("fcmKeyStatus").textContent = c.hasFcmServerKey ? "(Saved / Env)" : "(Not set)";
+
+  if ($("cfgEnableExpiry")) $("cfgEnableExpiry").checked = c.enableExpiryReminders !== false;
+  if ($("cfgEnableHealthAlerts")) $("cfgEnableHealthAlerts").checked = c.enableHealthAlerts !== false;
+  if ($("cfgEnableRecoveryAlerts")) $("cfgEnableRecoveryAlerts").checked = c.enableRecoveryAlerts !== false;
+  if ($("cfgOfflineMinutes")) $("cfgOfflineMinutes").value = String(c.offlineAlertMinutes || 15);
+  if ($("cfgAlertEmailTo")) $("cfgAlertEmailTo").value = c.alertEmailTo || "";
+  if ($("cfgDiskAlertPct")) $("cfgDiskAlertPct").value = String(c.diskAlertPct || 90);
+  if ($("cfgCpuAlertPct")) $("cfgCpuAlertPct").value = String(c.cpuAlertPct || 95);
+
+  setBadgePill("smtpCardBadge", c.smtpConfigured, c.emailEnabled !== false, "Active", "Disabled", "Needs SMTP");
+  setBadgePill("smsCardBadge", c.smsConfigured, Boolean(c.smsEnabled), "Active", "Disabled", "Needs Gateway");
+  setBadgePill("waCardBadge", c.whatsappConfigured, Boolean(c.whatsappEnabled), "Active", "Disabled", "Needs Credentials");
+  setBadgePill("tgCardBadge", c.telegramConfigured || c.telegramOtpConfigured, Boolean(c.telegramEnabled), "Active", "Disabled", "Needs Bot Token");
+  setBadgePill("whCardBadge", c.webhookConfigured, Boolean(c.webhookEnabled), "Active", "Disabled", "Needs URL");
+  setBadgePill("fcmCardBadge", c.fcmConfigured, c.fcmEnabled !== false, "Active", "Disabled", "Needs Key");
+
+  const grid = $("channelStatusCards");
+  if (grid) {
+    grid.textContent = "";
+    const defs = [
+      { title: "Email (SMTP)", desc: c.smtpConfigured ? `${c.smtpHost}:${c.smtpPort} · ${c.smtpFromEmail}` : "Configure host, sender & app password for Email OTP and invoices.", ready: Boolean(c.smtpConfigured), enabled: c.emailEnabled !== false, subtab: "email" },
+      { title: "Mobile SMS", desc: c.smsConfigured ? `Provider: ${c.smsProvider || "generic_http"}` : "Enable MSG91, Fast2SMS, or HTTP API for SMS OTP & alerts.", ready: Boolean(c.smsConfigured), enabled: Boolean(c.smsEnabled), subtab: "messaging" },
+      { title: "WhatsApp Business", desc: c.whatsappConfigured ? `Provider: ${c.whatsappProvider || "meta_cloud"}` : "Enable Meta Cloud API or HTTP gateway for WhatsApp OTP.", ready: Boolean(c.whatsappConfigured), enabled: Boolean(c.whatsappEnabled), subtab: "messaging" },
+      { title: "Telegram Bot", desc: c.telegramConfigured || c.telegramOtpConfigured ? `Chat: ${c.telegramChatId || "Per-user OTP only"}` : "Connect a bot token for NOC alerts & Telegram OTP.", ready: Boolean(c.telegramConfigured || c.telegramOtpConfigured), enabled: Boolean(c.telegramEnabled), subtab: "bots" },
+      { title: "Signed Webhook", desc: c.webhookConfigured ? c.webhookUrl : "Forward HMAC-signed offline & health events to Slack/SIEM.", ready: Boolean(c.webhookConfigured), enabled: Boolean(c.webhookEnabled), subtab: "bots" },
+      { title: "Mobile Push (FCM)", desc: c.fcmConfigured ? "Ready for Android & iOS push alerts." : "Add FCM Server Key for live camera/door/recovery pushes.", ready: Boolean(c.fcmConfigured), enabled: c.fcmEnabled !== false, subtab: "alerts" },
+    ];
+    for (const d of defs) {
+      const card = document.createElement("div");
+      card.className = `channel-card${d.ready ? " is-ready" : ""}`;
+      const head = document.createElement("div");
+      head.className = "channel-card-head";
+      const strong = document.createElement("strong");
+      strong.textContent = d.title;
+      const badge = document.createElement("span");
+      badge.className = `pill-badge ${d.ready ? "ok" : (d.enabled ? "warn" : "")}`;
+      badge.textContent = d.ready ? "Active" : (d.enabled ? "Needs Setup" : "Disabled");
+      head.append(strong, badge);
+      const p = document.createElement("p");
+      p.textContent = d.desc;
+      const foot = document.createElement("div");
+      foot.className = "channel-card-foot";
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn secondary sm";
+      btn.textContent = d.ready ? "Manage" : "Configure";
+      btn.addEventListener("click", () => switchTab("notifications", d.subtab));
+      foot.appendChild(btn);
+      card.append(head, p, foot);
+      grid.appendChild(card);
+    }
+  }
+
+  const otpList = [];
+  if (c.smtpConfigured) otpList.push("Email");
+  if (c.smsConfigured) otpList.push("SMS");
+  if (c.whatsappConfigured) otpList.push("WhatsApp");
+  if (c.telegramOtpConfigured) otpList.push("Telegram");
+  if ($("activeOtpChannelsHint")) {
+    $("activeOtpChannelsHint").textContent = otpList.length
+      ? `Shown to users on Reset Password & mobile apps: ${otpList.join(" · ")}`
+      : "None enabled yet — enable and configure at least one channel (Email, SMS, WhatsApp, or Telegram).";
+  }
+}
+
+async function refreshNotificationsConsole() {
+  const res = await api("/api/v1/notifications/config").catch(() => null);
+  if (res?.config) populateNotificationsConfig(res.config);
+}
+
 async function refreshBillingConsole() {
   if (!$("billingPlansTable")) return;
   const [cfgRes, slabsRes, plansRes, regsRes, ordRes] = await Promise.all([
@@ -2875,24 +3147,7 @@ async function refreshBillingConsole() {
     if ($("cfgTaxLabel")) $("cfgTaxLabel").value = c.taxLabel || "GST";
     if ($("cfgTaxRatePct")) $("cfgTaxRatePct").value = String(c.taxRatePct ?? 0);
     if ($("cfgTaxInclusive")) $("cfgTaxInclusive").checked = Boolean(c.taxInclusive);
-    if ($("cfgSmtpHost")) $("cfgSmtpHost").value = c.smtpHost || "";
-    if ($("cfgSmtpPort")) $("cfgSmtpPort").value = String(c.smtpPort || 587);
-    if ($("cfgSmtpSecure")) $("cfgSmtpSecure").value = c.smtpSecure || "starttls";
-    if ($("cfgSmtpUser")) $("cfgSmtpUser").value = c.smtpUser || "";
-    if ($("smtpPassStatus")) $("smtpPassStatus").textContent = c.hasSmtpPass ? (c.smtpConfigured ? "(Saved · Active)" : "(Saved)") : "(Not set)";
-    if ($("cfgSmtpFromName")) $("cfgSmtpFromName").value = c.smtpFromName || "Vigil Portal";
-    if ($("cfgSmtpFromEmail")) $("cfgSmtpFromEmail").value = c.smtpFromEmail || "";
-    if ($("cfgEnableExpiry")) $("cfgEnableExpiry").checked = c.enableExpiryReminders !== false;
-    if ($("cfgEnableHealthAlerts")) $("cfgEnableHealthAlerts").checked = c.enableHealthAlerts !== false;
-    if ($("cfgEnableRecoveryAlerts")) $("cfgEnableRecoveryAlerts").checked = c.enableRecoveryAlerts !== false;
-    if ($("cfgOfflineMinutes")) $("cfgOfflineMinutes").value = String(c.offlineAlertMinutes || 15);
-    if ($("cfgAlertEmailTo")) $("cfgAlertEmailTo").value = c.alertEmailTo || "";
-    if ($("cfgDiskAlertPct")) $("cfgDiskAlertPct").value = String(c.diskAlertPct || 90);
-    if ($("cfgCpuAlertPct")) $("cfgCpuAlertPct").value = String(c.cpuAlertPct || 95);
-    if ($("cfgTgChatId")) $("cfgTgChatId").value = c.telegramChatId || "";
-    if ($("tgTokenStatus")) $("tgTokenStatus").textContent = c.hasTelegramToken ? "(Saved)" : "(Not set)";
-    if ($("cfgWebhookUrl")) $("cfgWebhookUrl").value = c.webhookUrl || "";
-    if ($("whSecretStatus")) $("whSecretStatus").textContent = c.hasWebhookSecret ? "(Saved)" : "(Not set)";
+    populateNotificationsConfig(c);
     if ($("webhookRzpUrl")) $("webhookRzpUrl").value = `${window.location.origin}/api/public/billing/webhook/razorpay`;
     if ($("webhookStripeUrl")) $("webhookStripeUrl").value = `${window.location.origin}/api/public/billing/webhook/stripe`;
     $("cfgCompanyName").value = c.companyName || "";
@@ -3301,24 +3556,6 @@ $("billingConfigForm")?.addEventListener("submit", async (e) => {
         taxLabel: $("cfgTaxLabel")?.value.trim() || "GST",
         taxRatePct: Number($("cfgTaxRatePct")?.value || 0),
         taxInclusive: Boolean($("cfgTaxInclusive")?.checked),
-        smtpHost: $("cfgSmtpHost")?.value.trim() || "",
-        smtpPort: Number($("cfgSmtpPort")?.value || 587),
-        smtpSecure: $("cfgSmtpSecure")?.value || "starttls",
-        smtpUser: $("cfgSmtpUser")?.value.trim() || "",
-        smtpPass: $("cfgSmtpPass")?.value.trim() || "",
-        smtpFromName: $("cfgSmtpFromName")?.value.trim() || "Vigil Portal",
-        smtpFromEmail: $("cfgSmtpFromEmail")?.value.trim() || "",
-        enableExpiryReminders: $("cfgEnableExpiry") ? $("cfgEnableExpiry").checked : true,
-        enableHealthAlerts: $("cfgEnableHealthAlerts") ? $("cfgEnableHealthAlerts").checked : true,
-        enableRecoveryAlerts: $("cfgEnableRecoveryAlerts") ? $("cfgEnableRecoveryAlerts").checked : true,
-        offlineAlertMinutes: Number($("cfgOfflineMinutes")?.value || 15),
-        alertEmailTo: $("cfgAlertEmailTo")?.value.trim() || "",
-        diskAlertPct: Number($("cfgDiskAlertPct")?.value || 90),
-        cpuAlertPct: Number($("cfgCpuAlertPct")?.value || 95),
-        telegramChatId: $("cfgTgChatId")?.value.trim() || "",
-        telegramBotToken: $("cfgTgBotToken")?.value.trim() || "",
-        webhookUrl: $("cfgWebhookUrl")?.value.trim() || "",
-        webhookSecret: $("cfgWebhookSecret")?.value.trim() || "",
         companyName: $("cfgCompanyName").value.trim(),
         supportEmail: $("cfgSupportEmail").value.trim(),
         supportPhone: $("cfgSupportPhone").value.trim(),
@@ -3339,15 +3576,79 @@ $("billingConfigForm")?.addEventListener("submit", async (e) => {
     $("cfgRzpWebhook").value = "";
     $("cfgStripeSecret").value = "";
     $("cfgStripeWebhook").value = "";
-    if ($("cfgTgBotToken")) $("cfgTgBotToken").value = "";
-    if ($("cfgWebhookSecret")) $("cfgWebhookSecret").value = "";
-    if ($("cfgSmtpPass")) $("cfgSmtpPass").value = "";
     msgEl.className = "ok-text";
-    msgEl.textContent = "Gateway, tax, and SMTP configuration saved.";
+    msgEl.textContent = "Gateway & tax configuration saved.";
     await refreshBillingConsole();
   } catch (err) {
     msgEl.className = "error-text";
     msgEl.textContent = err.message;
+  }
+});
+
+$("notifRefreshBtn")?.addEventListener("click", async () => {
+  await refreshNotificationsConsole();
+  showToast("Notification channel status refreshed", "info");
+});
+
+$("notificationsConfigForm")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const msgEl = $("notifConfigMsg");
+  if (msgEl) { msgEl.className = "small muted"; msgEl.textContent = "Saving notification & channel settings..."; }
+  try {
+    const res = await api("/api/v1/notifications/config", {
+      method: "PUT",
+      body: {
+        emailEnabled: Boolean($("cfgEmailEnabled")?.checked),
+        smtpHost: $("cfgSmtpHost")?.value.trim() || "",
+        smtpPort: Number($("cfgSmtpPort")?.value || 587),
+        smtpSecure: $("cfgSmtpSecure")?.value || "starttls",
+        smtpUser: $("cfgSmtpUser")?.value.trim() || "",
+        smtpPass: $("cfgSmtpPass")?.value.trim() || "",
+        smtpFromName: $("cfgSmtpFromName")?.value.trim() || "Vigil Portal",
+        smtpFromEmail: $("cfgSmtpFromEmail")?.value.trim() || "",
+        smsEnabled: Boolean($("cfgSmsEnabled")?.checked),
+        smsProvider: $("cfgSmsProvider")?.value || "generic_http",
+        smsApiUrl: $("cfgSmsApiUrl")?.value.trim() || "",
+        smsApiKey: $("cfgSmsApiKey")?.value.trim() || "",
+        smsSenderId: $("cfgSmsSenderId")?.value.trim() || "",
+        smsDltTemplateId: $("cfgSmsDltTemplateId")?.value.trim() || "",
+        smsAlertTo: $("cfgSmsAlertTo")?.value.trim() || "",
+        whatsappEnabled: Boolean($("cfgWhatsappEnabled")?.checked),
+        whatsappProvider: $("cfgWhatsappProvider")?.value || "meta_cloud",
+        whatsappPhoneId: $("cfgWhatsappPhoneId")?.value.trim() || "",
+        whatsappApiUrl: $("cfgWhatsappApiUrl")?.value.trim() || "",
+        whatsappApiToken: $("cfgWhatsappToken")?.value.trim() || "",
+        whatsappTemplateName: $("cfgWhatsappTemplateName")?.value.trim() || "",
+        whatsappAlertTo: $("cfgWhatsappAlertTo")?.value.trim() || "",
+        telegramEnabled: Boolean($("cfgTgEnabled")?.checked),
+        telegramOtpEnabled: Boolean($("cfgTgOtpEnabled")?.checked),
+        telegramBotUsername: $("cfgTgBotUsername")?.value.trim() || "",
+        telegramChatId: $("cfgTgChatId")?.value.trim() || "",
+        telegramBotToken: $("cfgTgBotToken")?.value.trim() || "",
+        webhookEnabled: Boolean($("cfgWebhookEnabled")?.checked),
+        webhookUrl: $("cfgWebhookUrl")?.value.trim() || "",
+        webhookSecret: $("cfgWebhookSecret")?.value.trim() || "",
+        fcmEnabled: Boolean($("cfgFcmEnabled")?.checked),
+        fcmServerKey: $("cfgFcmServerKey")?.value.trim() || "",
+        enableExpiryReminders: Boolean($("cfgEnableExpiry")?.checked),
+        enableHealthAlerts: Boolean($("cfgEnableHealthAlerts")?.checked),
+        enableRecoveryAlerts: Boolean($("cfgEnableRecoveryAlerts")?.checked),
+        offlineAlertMinutes: Number($("cfgOfflineMinutes")?.value || 15),
+        alertEmailTo: $("cfgAlertEmailTo")?.value.trim() || "",
+        diskAlertPct: Number($("cfgDiskAlertPct")?.value || 90),
+        cpuAlertPct: Number($("cfgCpuAlertPct")?.value || 95),
+      },
+    });
+    ["cfgSmtpPass", "cfgSmsApiKey", "cfgWhatsappToken", "cfgTgBotToken", "cfgWebhookSecret", "cfgFcmServerKey"].forEach((id) => {
+      if ($(id)) $(id).value = "";
+    });
+    if (res?.config) populateNotificationsConfig(res.config);
+    if (msgEl) { msgEl.className = "ok-text"; msgEl.textContent = "Notification channels & alert rules saved."; }
+    showToast("Notification settings saved", "ok");
+    loadPublicAuthOptions().catch(() => {});
+  } catch (err) {
+    if (msgEl) { msgEl.className = "error-text"; msgEl.textContent = err.message; }
+    showToast(err.message, "error");
   }
 });
 
@@ -3482,20 +3783,28 @@ function wireCopyUrlButton(btnId, inputId) {
 wireCopyUrlButton("copyRzpWebhookBtn", "webhookRzpUrl");
 wireCopyUrlButton("copyStripeWebhookBtn", "webhookStripeUrl");
 
-$("sendTestEmailBtn")?.addEventListener("click", async () => {
-  const msgEl = $("smtpTestMsg");
-  msgEl.className = "small muted";
-  msgEl.textContent = "Sending test email via configured SMTP...";
+async function sendChannelTest(channel, inputId, msgId) {
+  const msgEl = $(msgId);
+  if (msgEl) { msgEl.className = "small muted"; msgEl.textContent = `Sending ${channel.toUpperCase()} test...`; }
   try {
-    const to = $("smtpTestToInput")?.value.trim() || state.user?.email || "";
-    const r = await api("/api/v1/billing/test-email", { method: "POST", body: { to } });
-    msgEl.className = "ok-text";
-    msgEl.textContent = `Test email sent to ${r.to} (${r.messageId || "OK"}).`;
+    const to = inputId ? ($(inputId)?.value.trim() || (channel === "email" ? (state.user?.email || "") : "")) : "";
+    const r = await api("/api/v1/notifications/test", { method: "POST", body: { channel, to } });
+    if (msgEl) {
+      msgEl.className = "ok-text";
+      msgEl.textContent = `${channel.toUpperCase()} test sent${r.to ? ` to ${r.to}` : ""}${r.mode === "log" ? " (dry-run log mode)" : ""}.`;
+    }
+    showToast(`${channel.toUpperCase()} test sent`, "ok");
   } catch (err) {
-    msgEl.className = "error-text";
-    msgEl.textContent = err.message;
+    if (msgEl) { msgEl.className = "error-text"; msgEl.textContent = err.message; }
+    showToast(err.message, "error");
   }
-});
+}
+
+$("sendTestEmailBtn")?.addEventListener("click", () => sendChannelTest("email", "smtpTestToInput", "smtpTestMsg"));
+$("sendTestSmsBtn")?.addEventListener("click", () => sendChannelTest("sms", "smsTestToInput", "smsTestMsg"));
+$("sendTestWaBtn")?.addEventListener("click", () => sendChannelTest("whatsapp", "waTestToInput", "waTestMsg"));
+$("sendTestTgBtn")?.addEventListener("click", () => sendChannelTest("telegram", "tgTestChatInput", "tgTestMsg"));
+$("sendTestWhBtn")?.addEventListener("click", () => sendChannelTest("webhook", null, "whTestMsg"));
 
 $("runMonitorChecksBtn")?.addEventListener("click", async () => {
   const msgEl = $("monitorCheckMsg");
@@ -4001,6 +4310,7 @@ $("landingChSlider")?.addEventListener("input", (e) => {
 renderLandingEcosystem("p2p");
 updateLandingEstimate(16, true);
 loadPublicLandingProfile();
+loadPublicAuthOptions();
 api("/api/v1/auth/me").then((me) => {
   if (!me.user?.must_change_password) enterPortal(me);
 }).catch(() => {});

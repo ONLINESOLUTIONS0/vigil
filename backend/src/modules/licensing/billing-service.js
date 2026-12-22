@@ -277,6 +277,7 @@ export function createBillingService({
   deviceFleet,
   iam = null,
   mailer = null,
+  pushService = null,
   onDeviceEvent = null,
   fetchImpl = globalThis.fetch,
 }) {
@@ -433,12 +434,71 @@ export function createBillingService({
     };
   }
 
+  function getPublicAuthOptions() {
+    const bs = store.state.billing_settings || {};
+    const emailReady = Boolean(mailer?.isConfigured?.());
+    const smsReady = Boolean(pushService?.isSmsConfigured?.());
+    const whatsappReady = Boolean(pushService?.isWhatsappConfigured?.());
+    const telegramReady = Boolean(pushService?.isTelegramOtpConfigured?.());
+    const tgHandle = String(bs.telegram_bot_username || "").trim().replace(/^@?/, "");
+    const channels = [];
+    if (emailReady) {
+      channels.push({
+        id: "email",
+        label: "Email OTP",
+        inputLabel: "Account Email",
+        inputType: "email",
+        placeholder: "user@company.com",
+        hint: "Receive a 6-digit reset OTP on your registered email address.",
+      });
+    }
+    if (smsReady) {
+      channels.push({
+        id: "sms",
+        label: "SMS OTP",
+        inputLabel: "Registered Mobile Number or Email",
+        inputType: "text",
+        placeholder: "+91 9876543210 or user@company.com",
+        hint: "Receive a 6-digit reset OTP via SMS on your registered mobile number.",
+      });
+    }
+    if (whatsappReady) {
+      channels.push({
+        id: "whatsapp",
+        label: "WhatsApp OTP",
+        inputLabel: "Registered WhatsApp Number or Email",
+        inputType: "text",
+        placeholder: "+91 9876543210 or user@company.com",
+        hint: "Receive a 6-digit reset OTP on your registered WhatsApp number.",
+      });
+    }
+    if (telegramReady) {
+      channels.push({
+        id: "telegram",
+        label: "Telegram OTP",
+        inputLabel: "Account Email or Telegram Chat ID",
+        inputType: "text",
+        placeholder: "user@company.com or 123456789",
+        hint: tgHandle
+          ? `Receive a 6-digit OTP via Telegram bot @${tgHandle}.`
+          : "Receive a 6-digit OTP via the configured Telegram bot.",
+      });
+    }
+    return {
+      ok: true,
+      channels,
+      defaultChannel: channels[0]?.id || "email",
+      anyEnabled: channels.length > 0,
+    };
+  }
+
   function getAdminConfig(actor) {
     if (!["super_admin", "partner_admin"].includes(actor.role)) {
       return { status: 403, error: "Admin role required to inspect billing console settings." };
     }
     const bs = store.state.billing_settings || {};
     const cp = store.state.company_profile || {};
+    const chStatuses = pushService?.getChannelStatuses?.() || {};
     return {
       status: 200,
       data: {
@@ -454,6 +514,7 @@ export function createBillingService({
           taxRatePct: Number(bs.tax_rate_pct || 0),
           taxLabel: bs.tax_label || "GST",
           taxInclusive: Boolean(bs.tax_inclusive),
+          emailEnabled: bs.email_enabled !== false,
           smtpHost: bs.smtp_host || "",
           smtpPort: Number(bs.smtp_port || 587),
           smtpSecure: bs.smtp_secure || "starttls",
@@ -462,15 +523,41 @@ export function createBillingService({
           smtpFromEmail: bs.smtp_from_email || "",
           smtpFromName: bs.smtp_from_name || "Vigil Portal",
           smtpConfigured: Boolean(mailer?.isConfigured?.()),
+          smsEnabled: Boolean(bs.sms_enabled),
+          smsProvider: bs.sms_provider || "generic_http",
+          smsApiUrl: bs.sms_api_url || "",
+          hasSmsApiKey: Boolean(bs.sms_api_key_enc),
+          smsSenderId: bs.sms_sender_id || "",
+          smsDltTemplateId: bs.sms_dlt_template_id || "",
+          smsAlertTo: bs.sms_alert_to || "",
+          smsConfigured: Boolean(chStatuses.smsConfigured),
+          whatsappEnabled: Boolean(bs.whatsapp_enabled),
+          whatsappProvider: bs.whatsapp_provider || "meta_cloud",
+          whatsappApiUrl: bs.whatsapp_api_url || "",
+          hasWhatsappToken: Boolean(bs.whatsapp_api_token_enc),
+          whatsappPhoneId: bs.whatsapp_phone_id || "",
+          whatsappTemplateName: bs.whatsapp_template_name || "",
+          whatsappAlertTo: bs.whatsapp_alert_to || "",
+          whatsappConfigured: Boolean(chStatuses.whatsappConfigured),
           enableExpiryReminders: bs.enable_expiry_reminders !== false,
           enableHealthAlerts: bs.enable_health_alerts !== false,
           offlineAlertMinutes: Number(bs.offline_alert_minutes || 15),
           diskAlertPct: Number(bs.disk_alert_pct || 90),
           cpuAlertPct: Number(bs.cpu_alert_pct || 95),
+          telegramEnabled: bs.telegram_enabled !== false && Boolean(bs.telegram_enabled === true || bs.telegram_chat_id || bs.telegram_bot_token_enc),
+          telegramOtpEnabled: bs.telegram_otp_enabled !== false,
+          telegramBotUsername: bs.telegram_bot_username || "",
           telegramChatId: bs.telegram_chat_id || "",
           hasTelegramToken: Boolean(bs.telegram_bot_token_enc),
+          telegramConfigured: Boolean(chStatuses.telegramConfigured),
+          telegramOtpConfigured: Boolean(chStatuses.telegramOtpConfigured),
+          webhookEnabled: bs.webhook_enabled !== false && Boolean(bs.webhook_enabled === true || bs.webhook_url),
           webhookUrl: bs.webhook_url || "",
           hasWebhookSecret: Boolean(bs.webhook_secret_enc),
+          webhookConfigured: Boolean(chStatuses.webhookConfigured),
+          fcmEnabled: bs.fcm_enabled !== false,
+          hasFcmServerKey: Boolean(bs.fcm_server_key_enc || process.env.FCM_SERVER_KEY),
+          fcmConfigured: Boolean(chStatuses.fcmConfigured),
           enableRecoveryAlerts: bs.enable_recovery_alerts !== false,
           alertEmailTo: bs.alert_email_to || "",
           razorpayKeyId: bs.razorpay_key_id || "",
@@ -531,6 +618,7 @@ export function createBillingService({
     if (body.taxRatePct !== undefined) bs.tax_rate_pct = Math.max(0, Math.min(50, Number(body.taxRatePct || 0)));
     if (body.taxLabel !== undefined) bs.tax_label = String(body.taxLabel || "GST").trim().slice(0, 32) || "GST";
     if (typeof body.taxInclusive === "boolean") bs.tax_inclusive = body.taxInclusive;
+    if (typeof body.emailEnabled === "boolean") bs.email_enabled = body.emailEnabled;
     if (body.smtpHost !== undefined) bs.smtp_host = String(body.smtpHost || "").trim();
     if (body.smtpPort !== undefined) bs.smtp_port = Math.max(1, Math.min(65535, Number(body.smtpPort || 587)));
     if (body.smtpSecure !== undefined) {
@@ -541,16 +629,42 @@ export function createBillingService({
     if (body.smtpPass) bs.smtp_pass_enc = store.vault.encryptSecret(String(body.smtpPass).trim());
     if (body.smtpFromEmail !== undefined) bs.smtp_from_email = String(body.smtpFromEmail || "").trim();
     if (body.smtpFromName !== undefined) bs.smtp_from_name = String(body.smtpFromName || "Vigil Portal").trim().slice(0, 120);
+    if (typeof body.smsEnabled === "boolean") bs.sms_enabled = body.smsEnabled;
+    if (body.smsProvider !== undefined) {
+      const sp = String(body.smsProvider || "generic_http").trim().toLowerCase();
+      if (["generic_http", "msg91", "fast2sms", "log"].includes(sp)) bs.sms_provider = sp;
+    }
+    if (body.smsApiUrl !== undefined) bs.sms_api_url = String(body.smsApiUrl || "").trim().slice(0, 300);
+    if (body.smsApiKey) bs.sms_api_key_enc = store.vault.encryptSecret(String(body.smsApiKey).trim());
+    if (body.smsSenderId !== undefined) bs.sms_sender_id = String(body.smsSenderId || "").trim().slice(0, 24);
+    if (body.smsDltTemplateId !== undefined) bs.sms_dlt_template_id = String(body.smsDltTemplateId || "").trim().slice(0, 64);
+    if (body.smsAlertTo !== undefined) bs.sms_alert_to = String(body.smsAlertTo || "").trim().slice(0, 32);
+    if (typeof body.whatsappEnabled === "boolean") bs.whatsapp_enabled = body.whatsappEnabled;
+    if (body.whatsappProvider !== undefined) {
+      const wp = String(body.whatsappProvider || "meta_cloud").trim().toLowerCase();
+      if (["meta_cloud", "generic_http", "log"].includes(wp)) bs.whatsapp_provider = wp;
+    }
+    if (body.whatsappApiUrl !== undefined) bs.whatsapp_api_url = String(body.whatsappApiUrl || "").trim().slice(0, 300);
+    if (body.whatsappApiToken) bs.whatsapp_api_token_enc = store.vault.encryptSecret(String(body.whatsappApiToken).trim());
+    if (body.whatsappPhoneId !== undefined) bs.whatsapp_phone_id = String(body.whatsappPhoneId || "").trim().slice(0, 64);
+    if (body.whatsappTemplateName !== undefined) bs.whatsapp_template_name = String(body.whatsappTemplateName || "").trim().slice(0, 120);
+    if (body.whatsappAlertTo !== undefined) bs.whatsapp_alert_to = String(body.whatsappAlertTo || "").trim().slice(0, 32);
     if (typeof body.enableExpiryReminders === "boolean") bs.enable_expiry_reminders = body.enableExpiryReminders;
     if (typeof body.enableHealthAlerts === "boolean") bs.enable_health_alerts = body.enableHealthAlerts;
     if (body.offlineAlertMinutes !== undefined) bs.offline_alert_minutes = Math.max(1, Math.min(1440, Number(body.offlineAlertMinutes || 15)));
     if (body.diskAlertPct !== undefined) bs.disk_alert_pct = Math.max(50, Math.min(100, Number(body.diskAlertPct || 90)));
     if (body.cpuAlertPct !== undefined) bs.cpu_alert_pct = Math.max(50, Math.min(100, Number(body.cpuAlertPct || 95)));
     if (body.alertEmailTo !== undefined) bs.alert_email_to = String(body.alertEmailTo || "").trim();
+    if (typeof body.telegramEnabled === "boolean") bs.telegram_enabled = body.telegramEnabled;
+    if (typeof body.telegramOtpEnabled === "boolean") bs.telegram_otp_enabled = body.telegramOtpEnabled;
+    if (body.telegramBotUsername !== undefined) bs.telegram_bot_username = String(body.telegramBotUsername || "").trim().slice(0, 64);
     if (body.telegramChatId !== undefined) bs.telegram_chat_id = String(body.telegramChatId || "").trim().slice(0, 64);
     if (body.telegramBotToken) bs.telegram_bot_token_enc = store.vault.encryptSecret(String(body.telegramBotToken).trim());
+    if (typeof body.webhookEnabled === "boolean") bs.webhook_enabled = body.webhookEnabled;
     if (body.webhookUrl !== undefined) bs.webhook_url = String(body.webhookUrl || "").trim().slice(0, 300);
     if (body.webhookSecret) bs.webhook_secret_enc = store.vault.encryptSecret(String(body.webhookSecret).trim());
+    if (typeof body.fcmEnabled === "boolean") bs.fcm_enabled = body.fcmEnabled;
+    if (body.fcmServerKey) bs.fcm_server_key_enc = store.vault.encryptSecret(String(body.fcmServerKey).trim());
     if (typeof body.enableRecoveryAlerts === "boolean") bs.enable_recovery_alerts = body.enableRecoveryAlerts;
 
     if (body.razorpayKeyId !== undefined) bs.razorpay_key_id = String(body.razorpayKeyId || "").trim();
@@ -1775,6 +1889,7 @@ export function createBillingService({
   }
 
   return {
+    getPublicAuthOptions,
     getAdminConfig,
     updateAdminConfig,
     listChannelSlabs,

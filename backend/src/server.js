@@ -164,7 +164,8 @@ export async function createVigilPortalApp({
     store,
     ...(mailerTransportHook ? { transportImpl: mailerTransportHook } : {}),
   });
-  const iam = createIamService({ store, secrets, sendOtpHook, mailerHook: sendOtpHook ? null : mailer });
+  const pushService = createPushService({ store, fetchImpl: pushFetchImpl, fcmSender: pushFcmSender });
+  const iam = createIamService({ store, secrets, sendOtpHook, mailerHook: sendOtpHook ? null : mailer, pushService });
   const licensing = createLicensingService({ store, secrets });
   let p2p;
   const deviceFleet = createDeviceFleetService({
@@ -180,9 +181,9 @@ export async function createVigilPortalApp({
     deviceFleet,
     iam,
     mailer,
+    pushService,
     onDeviceEvent: (uid, ev) => p2p?.pushEventToNvr(uid, ev),
   });
-  const pushService = createPushService({ store, fetchImpl: pushFetchImpl, fcmSender: pushFcmSender });
   const monitor = createNotificationMonitorService({ store, mailer, pushService });
 
   let accessControl;
@@ -568,6 +569,9 @@ export async function createVigilPortalApp({
           ok: true,
           profile: buildPublicCompanyProfile(),
         });
+      }
+      if (req.method === "GET" && (pathname === "/api/public/auth-options" || pathname === "/api/nvr/mobile/auth-options")) {
+        return sendJson(req, res, 200, billing.getPublicAuthOptions());
       }
 
       // Public Self-Service Licensing Landing, Quote & Order Lookup
@@ -1235,11 +1239,11 @@ export async function createVigilPortalApp({
         });
       }
       if (req.method === "POST" && pathname === "/api/nvr/mobile/forgot-password") {
-        const r = iam.requestPasswordReset({ email: body.email }, ip);
+        const r = iam.requestPasswordReset({ email: body.email, identifier: body.identifier, phone: body.phone, channel: body.channel || "email" }, ip);
         return sendJson(req, res, r.status, r.data || { error: r.error, detail: r.error });
       }
       if (req.method === "POST" && pathname === "/api/nvr/mobile/reset-password") {
-        const r = iam.resetPasswordWithOtp({ email: body.email, otp: body.otp, newPassword: body.new_password || body.newPassword }, ip);
+        const r = iam.resetPasswordWithOtp({ email: body.email, identifier: body.identifier, phone: body.phone, otp: body.otp, newPassword: body.new_password || body.newPassword }, ip);
         return sendJson(req, res, r.status, r.data || { error: r.error, detail: r.error });
       }
       if (req.method === "POST" && pathname === "/api/v1/auth/register") {
@@ -1247,11 +1251,11 @@ export async function createVigilPortalApp({
         return sendJson(req, res, r.status, r.data || { error: r.error });
       }
       if (req.method === "POST" && pathname === "/api/v1/auth/forgot-password") {
-        const r = iam.requestPasswordReset({ email: body.email }, ip);
+        const r = iam.requestPasswordReset({ email: body.email, identifier: body.identifier, phone: body.phone, channel: body.channel || "email" }, ip);
         return sendJson(req, res, r.status, r.data || { error: r.error });
       }
       if (req.method === "POST" && pathname === "/api/v1/auth/reset-password") {
-        const r = iam.resetPasswordWithOtp({ email: body.email, otp: body.otp, newPassword: body.newPassword || body.new_password }, ip);
+        const r = iam.resetPasswordWithOtp({ email: body.email, identifier: body.identifier, phone: body.phone, otp: body.otp, newPassword: body.newPassword || body.new_password }, ip);
         return sendJson(req, res, r.status, r.data || { error: r.error });
       }
       if (req.method === "POST" && pathname === "/api/v1/auth/verify-otp") {
@@ -1357,6 +1361,11 @@ export async function createVigilPortalApp({
       }
       if (req.method === "POST" && pathname === "/api/v1/users") {
         const r = iam.createUserInOrg(actor, { ...body, orgId: body.orgId || actingOrgHdr }, ip);
+        return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+      const mUserContacts = pathname.match(/^\/api\/v1\/users\/([^/]+)\/contacts$/);
+      if (req.method === "PUT" && mUserContacts) {
+        const r = iam.updateUserContacts(actor, decodeURIComponent(mUserContacts[1]), body, ip);
         return sendJson(req, res, r.status, r.data || { error: r.error });
       }
       if (req.method === "GET" && pathname === "/api/v1/partner-grants") {
@@ -1778,13 +1787,55 @@ export async function createVigilPortalApp({
           return sendJson(req, res, 400, { valid: false, error: err.message });
         }
       }
-      if (req.method === "GET" && pathname === "/api/v1/billing/config") {
+      if (req.method === "GET" && (pathname === "/api/v1/billing/config" || pathname === "/api/v1/notifications/config")) {
         const r = billing.getAdminConfig(actor);
         return sendJson(req, res, r.status, r.data || { error: r.error });
       }
-      if (req.method === "PUT" && pathname === "/api/v1/billing/config") {
+      if (req.method === "PUT" && (pathname === "/api/v1/billing/config" || pathname === "/api/v1/notifications/config")) {
         const r = billing.updateAdminConfig(actor, body, ip);
         return sendJson(req, res, r.status, r.data || { error: r.error });
+      }
+      if (req.method === "POST" && pathname === "/api/v1/notifications/test") {
+        if (!["super_admin", "partner_admin"].includes(actor.role)) {
+          return sendJson(req, res, 403, { error: "Admin role required to send test notifications." });
+        }
+        const ch = String(body.channel || "").trim().toLowerCase();
+        const to = String(body.to || "").trim();
+        if (!["email", "sms", "whatsapp", "telegram", "webhook"].includes(ch)) {
+          return sendJson(req, res, 400, { error: "Invalid channel. Use email, sms, whatsapp, telegram, or webhook." });
+        }
+        const testMsg = String(body.text || `Vigil Portal ${ch.toUpperCase()} test notification triggered by ${actor.email} at ${new Date().toISOString()}.`).slice(0, 800);
+        try {
+          let result;
+          if (ch === "email") {
+            const targetTo = to || actor.email || "";
+            if (!targetTo || !targetTo.includes("@")) return sendJson(req, res, 400, { error: "Valid recipient email address is required." });
+            result = await mailer.sendMail({ to: targetTo, subject: String(body.subject || "Vigil Portal Test Email").slice(0, 140), text: testMsg });
+          } else if (ch === "sms") {
+            result = await pushService.dispatchSmsMessage({ to, text: testMsg, purpose: "test" });
+          } else if (ch === "whatsapp") {
+            result = await pushService.dispatchWhatsappMessage({ to, text: testMsg, purpose: "test" });
+          } else if (ch === "telegram") {
+            result = await pushService.dispatchTelegramAlert(`🧪 ${testMsg}`, { chatIdOverride: to });
+          } else {
+            result = await pushService.dispatchSignedWebhook({ event: "notification_test", channel: "webhook", actor: actor.email, message: testMsg });
+          }
+          if (!result?.sent) {
+            return sendJson(req, res, 400, { error: result?.error || result?.reason || `Test delivery failed (HTTP ${result?.status || 0}). Check channel configuration and enable toggle.` });
+          }
+          appendAuditEntry(store, {
+            orgId: actor.org_id,
+            actorUserId: actor.id,
+            actorEmail: actor.email,
+            actorIp: ip,
+            action: `notification_test_${ch}`,
+            targetRef: to || ch,
+            outcome: "success",
+          });
+          return sendJson(req, res, 200, { ok: true, channel: ch, to: to || result.chatId || ch, messageId: result.messageId || "", mode: result.mode || "live", status: result.status || 200 });
+        } catch (err) {
+          return sendJson(req, res, 502, { error: `${ch.toUpperCase()} test failed: ${err.message}` });
+        }
       }
       if (req.method === "POST" && pathname === "/api/v1/billing/test-email") {
         if (!["super_admin", "partner_admin"].includes(actor.role)) {
