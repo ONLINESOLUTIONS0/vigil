@@ -777,7 +777,7 @@
                 <div class="small muted">Target specific checked NVRs or push across online units without touching video streaming relays.</div>
               </div>
               <div class="row-gap">
-                <button type="button" class="btn primary sm" data-open-modal="modalUploadOta">+ Upload .tar.gz</button>
+                <button type="button" class="btn primary sm" data-open-modal="modalUploadOta">+ Upload OTA / APK</button>
                 <button type="button" class="btn secondary sm" data-open-modal="modalPublishOta">Link GitHub Release</button>
               </div>
             </div>
@@ -1865,6 +1865,7 @@
                   <option value="linux">Linux (nvr-linux)</option>
                   <option value="windows">Windows (nvr-windows)</option>
                   <option value="all">Universal (all NVRs)</option>
+                  <option value="mobile">Android Mobile App (.apk)</option>
                 </select>
               </label>
               <label>Release Version Tag <input id="otaUploadVersion" required placeholder="5.1.0-custom" /></label>
@@ -1873,7 +1874,7 @@
               <label>Git Commit / Build ID <input id="otaUploadCommit" placeholder="optional short commit" /></label>
               <label>Branch <input id="otaUploadBranch" value="main" placeholder="main" /></label>
             </div>
-            <label>OTA Package Archive (.tar.gz / .tgz) <input id="otaBundleFileInput" type="file" accept=".tar.gz,.tgz,.gz,application/gzip" required /></label>
+            <label>OTA Package Archive (.tar.gz / .tgz / .apk) <input id="otaBundleFileInput" type="file" accept=".tar.gz,.tgz,.gz,.apk,application/gzip,application/vnd.android.package-archive" required /></label>
             <label>Target Scope
               <select id="otaUploadScope">
                 <option value="fleet">Fleet Default (Available for Matching Channel)</option>

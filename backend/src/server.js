@@ -228,6 +228,115 @@ export async function createVigilPortalApp({
   const OTA_DIR = path.join(dataDir, "ota-bundles");
   const OTA_META_FILE = path.join(OTA_DIR, "nvr_version.json");
   let ghOtaCache = { at: 0, meta: null, assets: {} };
+  let ghMobileCache = { at: 0, entry: null };
+
+  function parseMobileVersionInfo(rawVer = "", fallbackBuild = 0) {
+    const clean = String(rawVer || "").trim().replace(/^v/i, "");
+    const m = clean.match(/^(\d+\.\d+\.\d+)(?:\+(\d+))?/);
+    if (m) {
+      return {
+        version: m[1],
+        build: m[2] ? Number(m[2]) : Number(fallbackBuild || 0),
+      };
+    }
+    return { version: clean || "0.0.0", build: Number(fallbackBuild || 0) };
+  }
+
+  async function fetchGithubMobileApkEntry() {
+    const token = String(process.env.VIGIL_GITHUB_OTA_TOKEN || process.env.GITHUB_OTA_TOKEN || "").trim();
+    const repo = String(process.env.VIGIL_GITHUB_MOBILE_REPO || process.env.VIGIL_GITHUB_OTA_REPO || "aiefbspl/nvr").trim();
+    const tag = String(process.env.VIGIL_GITHUB_MOBILE_TAG || "mobile-flutter").trim();
+    const now = Date.now();
+    if (ghMobileCache.at > 0 && now - ghMobileCache.at < (ghMobileCache.entry ? 120_000 : 60_000)) {
+      return ghMobileCache.entry;
+    }
+    try {
+      const ghHdrs = {
+        Accept: "application/vnd.github+json",
+        "User-Agent": "vigil-portal-mobile-ota",
+        "X-GitHub-Api-Version": "2022-11-28",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      };
+      const relRes = await fetch(`https://api.github.com/repos/${repo}/releases/tags/${encodeURIComponent(tag)}`, {
+        headers: ghHdrs,
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!relRes.ok) {
+        ghMobileCache = { at: now, entry: null };
+        return null;
+      }
+      const rel = await relRes.json();
+      const assets = Array.isArray(rel.assets) ? rel.assets : [];
+      const apkAsset = assets.find((a) => String(a?.name || "").toLowerCase().endsWith(".apk"));
+      if (!apkAsset) {
+        ghMobileCache = { at: now, entry: null };
+        return null;
+      }
+      const bodyTxt = String(rel.body || "");
+      const m = bodyTxt.match(/version[:\s]+v?(\d+\.\d+\.\d+)(?:\+(\d+))?/i);
+      const parsed = m ? { version: m[1], build: m[2] ? Number(m[2]) : 0 } : parseMobileVersionInfo(rel.tag_name || "0.0.0", 0);
+      const entry = {
+        source: "github-proxy",
+        version: parsed.version,
+        build: parsed.build,
+        notes: `Android App v${parsed.version}${parsed.build ? ` (build ${parsed.build})` : ""} from ${tag}`,
+        forceUpdate: bodyTxt.toUpperCase().includes("FORCE_UPDATE"),
+        fileName: String(apkAsset.name || "ABSNet-NVR-Android.apk"),
+        sizeBytes: Number(apkAsset.size || 0),
+        ghAssetUrl: String(apkAsset.url || ""),
+        ghBrowserUrl: String(apkAsset.browser_download_url || ""),
+        ghToken: token,
+      };
+      ghMobileCache = { at: now, entry };
+      return entry;
+    } catch {
+      ghMobileCache = { at: now, entry: null };
+      return null;
+    }
+  }
+
+  async function resolveActiveMobileApk() {
+    const rel = store.state.ota_releases.find((x) => String(x.component || "").toLowerCase() === "mobile");
+    if (rel) {
+      const parsed = parseMobileVersionInfo(rel.version, Number(rel.build_number || 0));
+      const dl = String(rel.download_url || "").trim();
+      const fileName = rel.file_name || (dl.startsWith("/api/v1/ota/download/") ? decodeURIComponent(dl.slice("/api/v1/ota/download/".length)) : "");
+      const localPath = fileName ? path.resolve(OTA_DIR, path.basename(fileName)) : "";
+      const hasLocalFile = Boolean(localPath && localPath.startsWith(path.resolve(OTA_DIR) + path.sep) && fs.existsSync(localPath));
+      if (hasLocalFile || /^https:\/\//i.test(dl)) {
+        return {
+          source: hasLocalFile ? "local-release" : "external-release",
+          version: parsed.version,
+          build: parsed.build || 1,
+          notes: String(rel.notes || "ABSNet NVR Android App Update"),
+          forceUpdate: String(rel.notes || "").toUpperCase().includes("FORCE_UPDATE"),
+          fileName: fileName || "ABSNet-NVR-Android.apk",
+          localPath: hasLocalFile ? localPath : "",
+          externalUrl: hasLocalFile ? "" : dl,
+        };
+      }
+    }
+    const directApk = path.join(OTA_DIR, "ABSNet-NVR-Android.apk");
+    if (fs.existsSync(directApk)) {
+      let meta = {};
+      try {
+        const metaFile = path.join(OTA_DIR, "mobile_version.json");
+        if (fs.existsSync(metaFile)) meta = JSON.parse(fs.readFileSync(metaFile, "utf8"));
+      } catch {}
+      const parsed = parseMobileVersionInfo(meta.version || "1.0.53+54", Number(meta.build_number || 54));
+      return {
+        source: "local-file",
+        version: parsed.version,
+        build: parsed.build,
+        notes: String(meta.release_notes || "ABSNet NVR Android App Update"),
+        forceUpdate: Boolean(meta.force_update),
+        fileName: "ABSNet-NVR-Android.apk",
+        localPath: directApk,
+        externalUrl: "",
+      };
+    }
+    return fetchGithubMobileApkEntry();
+  }
 
   function normalizeOtaChannel(raw) {
     return String(raw || "").trim().toLowerCase() === "windows" ? "windows" : "linux";
@@ -779,7 +888,10 @@ export async function createVigilPortalApp({
           .map((u) => u.trim().toUpperCase())
           .filter(Boolean);
         const cleanTag = String(version || commit || Date.now()).toLowerCase().replace(/[^a-z0-9._-]/g, "").slice(0, 32) || String(Date.now());
-        const safeFilename = `nvr-${cleanChannel}-${cleanTag}-${crypto.randomBytes(4).toString("hex")}.tar.gz`;
+        const isApkUpload = cleanChannel === "mobile" || String(component || "").toLowerCase() === "mobile";
+        const safeFilename = isApkUpload
+          ? `absnet-nvr-mobile-${cleanTag}-${crypto.randomBytes(4).toString("hex")}.apk`
+          : `nvr-${cleanChannel}-${cleanTag}-${crypto.randomBytes(4).toString("hex")}.tar.gz`;
         const otaBundlesDir = path.resolve(OTA_DIR);
         fs.mkdirSync(otaBundlesDir, { recursive: true });
         const destVersioned = path.resolve(otaBundlesDir, safeFilename);
@@ -807,6 +919,26 @@ export async function createVigilPortalApp({
               : { sha256, ...(effSig ? { signature: effSig } : {}) }),
           };
           saveLocalOtaMeta(nextMeta);
+        }
+        if (isApkUpload) {
+          const parsedMob = parseMobileVersionInfo(version, 0);
+          const apkFleetPath = path.join(otaBundlesDir, "ABSNet-NVR-Android.apk");
+          const tmpApk = `${apkFleetPath}.tmp.${process.pid}`;
+          fs.writeFileSync(tmpApk, rawBuf);
+          fs.renameSync(tmpApk, apkFleetPath);
+          const mobMetaTmp = path.join(otaBundlesDir, `mobile_version.json.tmp.${process.pid}`);
+          fs.writeFileSync(
+            mobMetaTmp,
+            JSON.stringify({
+              version: version || parsedMob.version,
+              build_number: parsedMob.build,
+              release_notes: message,
+              updated_at: new Date().toISOString(),
+            }, null, 2) + "\n",
+            "utf8"
+          );
+          fs.renameSync(mobMetaTmp, path.join(otaBundlesDir, "mobile_version.json"));
+          ghMobileCache = { at: 0, entry: null };
         }
         const downloadUrl = `/api/v1/ota/download/${encodeURIComponent(safeFilename)}`;
         const r = licensing.recordUploadedOtaBundle({
@@ -1120,16 +1252,78 @@ export async function createVigilPortalApp({
         return sendJson(req, res, r.status, r.status === 200 ? r.data : { detail: r.error, error: r.error });
       }
       if (req.method === "GET" && pathname === "/api/nvr/mobile/version") {
-        const rel = store.state.ota_releases.find((x) => x.component === "mobile");
+        const active = await resolveActiveMobileApk();
+        if (!active) {
+          return sendJson(req, res, 200, {
+            ok: true,
+            channel: "app",
+            latest_version: "0.0.0",
+            build_number: 0,
+            force_update: false,
+            download_url: "",
+            release_notes: "No mobile APK update is published yet.",
+          });
+        }
+        const proto = String(req.headers["x-forwarded-proto"] || (req.socket?.encrypted ? "https" : "http")).split(",")[0].trim();
+        const hostHdr = String(req.headers["x-forwarded-host"] || req.headers.host || process.env.VIGIL_PUBLIC_HOST || "vigil.absnet.in").split(",")[0].trim();
+        const downloadUrl = active.externalUrl || `${proto}://${hostHdr}/api/nvr/mobile/download`;
         return sendJson(req, res, 200, {
           ok: true,
           channel: "app",
-          latest_version: rel?.version || "1.0.47",
-          build_number: rel ? 99 : 48,
-          force_update: false,
-          download_url: rel?.download_url || "",
-          release_notes: rel?.notes || "Vigil Portal Direct P2P & ABSNet NVR Integration",
+          latest_version: active.version,
+          build_number: Number(active.build || 0),
+          force_update: Boolean(active.forceUpdate),
+          download_url: downloadUrl,
+          release_notes: active.notes || "ABSNet NVR Android App Update",
         });
+      }
+      if (req.method === "GET" && (pathname === "/api/nvr/mobile/download" || pathname === "/api/public/mobile/download")) {
+        const active = await resolveActiveMobileApk();
+        if (!active) {
+          return sendJson(req, res, 404, { error: "No mobile APK release published yet." });
+        }
+        if (active.localPath && fs.existsSync(active.localPath)) {
+          const stat = fs.statSync(active.localPath);
+          res.writeHead(200, {
+            ...buildSecurityHeaders(req),
+            "Content-Type": "application/vnd.android.package-archive",
+            "Content-Disposition": 'attachment; filename="ABSNet-NVR-Android.apk"',
+            "Content-Length": stat.size,
+            "Cache-Control": "no-store",
+          });
+          fs.createReadStream(active.localPath).pipe(res);
+          return;
+        }
+        if (active.ghAssetUrl) {
+          const upstream = await fetch(active.ghAssetUrl, {
+            headers: {
+              Accept: "application/octet-stream",
+              "User-Agent": "vigil-portal-mobile-ota",
+              ...(active.ghToken ? { Authorization: `Bearer ${active.ghToken}` } : {}),
+            },
+            redirect: "follow",
+            signal: AbortSignal.timeout(120_000),
+          });
+          if (!upstream.ok) {
+            return sendJson(req, res, 502, { error: `Upstream GitHub APK proxy HTTP ${upstream.status}` });
+          }
+          const buf = Buffer.from(await upstream.arrayBuffer());
+          res.writeHead(200, {
+            ...buildSecurityHeaders(req),
+            "Content-Type": "application/vnd.android.package-archive",
+            "Content-Disposition": 'attachment; filename="ABSNet-NVR-Android.apk"',
+            "Content-Length": buf.length,
+            "Cache-Control": "no-store",
+          });
+          res.end(buf);
+          return;
+        }
+        if (active.externalUrl) {
+          res.writeHead(302, { ...buildSecurityHeaders(req), Location: active.externalUrl, "Cache-Control": "no-store" });
+          res.end();
+          return;
+        }
+        return sendJson(req, res, 404, { error: "APK download URL unavailable." });
       }
       if (req.method === "POST" && pathname === "/api/nvr/command-result") {
         const cmd = store.state.device_commands.find((c) => c.id === body.command_id);

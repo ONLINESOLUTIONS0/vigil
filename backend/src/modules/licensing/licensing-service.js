@@ -722,7 +722,7 @@ export function createLicensingService({ store, secrets }) {
     ip = "",
   }) {
     const cleanChan = String(channel || "linux").trim().toLowerCase() || "linux";
-    const resolvedComp = String(component || (cleanChan === "all" ? "nvr" : `nvr-${cleanChan}`)).trim();
+    const resolvedComp = String(component || (cleanChan === "mobile" ? "mobile" : (cleanChan === "all" ? "nvr" : `nvr-${cleanChan}`))).trim();
     const resolvedVer = String(version || (commit ? `git-${String(commit).slice(0, 12)}` : new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-"))).trim();
     const notesParts = [];
     if (message) notesParts.push(String(message));
