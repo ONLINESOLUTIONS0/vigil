@@ -5,9 +5,15 @@ import { signRs256Jwt, verifyRs256Jwt } from "../../security/jwt-authority.js";
 import { hashPassword, validatePasswordStrength, verifyPassword } from "../../security/passwords.js";
 import { buildTotpUri, generateTotpSecret, verifyTotpCode } from "../../security/totp.js";
 
-const ACCESS_TTL_SEC = 15 * 60; // 15 minutes
-const REFRESH_TTL_MS = 14 * 24 * 60 * 60 * 1000; // 14 days
+const ACCESS_TTL_SEC = 15 * 60; // 15 minutes (web)
+const REFRESH_TTL_MS = 14 * 24 * 60 * 60 * 1000; // 14 days (web)
+const MOBILE_ACCESS_TTL_SEC = 24 * 60 * 60; // 24 hours (mobile keeps app smooth between wakes)
+const MOBILE_REFRESH_TTL_MS = 365 * 24 * 60 * 60 * 1000; // 365 days sliding until manual logout/revocation
 const MFA_CHALLENGE_TTL_SEC = 5 * 60;
+
+function isMobileDeviceLabel(label = "") {
+  return String(label || "").trim().toLowerCase().startsWith("mobile");
+}
 
 export function createIamService({ store, secrets, sendOtpHook = null, mailerHook = null, pushService = null }) {
   function sanitizePhone(raw) {
@@ -40,6 +46,10 @@ export function createIamService({ store, secrets, sendOtpHook = null, mailerHoo
   }
 
   function issueSessionTokens(user, deviceLabel = "web") {
+    const cleanLabel = String(deviceLabel || "web").slice(0, 64);
+    const isMob = isMobileDeviceLabel(cleanLabel);
+    const accessTtlSec = isMob ? MOBILE_ACCESS_TTL_SEC : ACCESS_TTL_SEC;
+    const refreshTtlMs = isMob ? MOBILE_REFRESH_TTL_MS : REFRESH_TTL_MS;
     const accessToken = signRs256Jwt(
       {
         iss: "vigil-portal",
@@ -50,7 +60,7 @@ export function createIamService({ store, secrets, sendOtpHook = null, mailerHoo
         email: user.email,
       },
       secrets.jwt.privateKeyPem,
-      { kid: secrets.jwt.kid, expiresInSec: ACCESS_TTL_SEC }
+      { kid: secrets.jwt.kid, expiresInSec: accessTtlSec }
     );
 
     const rawRefresh = `vgl_rt_${crypto.randomBytes(36).toString("base64url")}`;
@@ -60,13 +70,13 @@ export function createIamService({ store, secrets, sendOtpHook = null, mailerHoo
       user_id: user.id,
       token_hash: sha256Hex(rawRefresh),
       family_id: familyId,
-      device_label: String(deviceLabel || "web").slice(0, 64),
-      expires_at: new Date(Date.now() + REFRESH_TTL_MS).toISOString(),
+      device_label: cleanLabel,
+      expires_at: new Date(Date.now() + refreshTtlMs).toISOString(),
       revoked_at: null,
       created_at: new Date().toISOString(),
     });
     store.markDirty("refresh_tokens");
-    return { accessToken, refreshToken: rawRefresh, expiresIn: ACCESS_TTL_SEC };
+    return { accessToken, refreshToken: rawRefresh, expiresIn: accessTtlSec };
   }
 
   function authenticateAccessJwt(rawToken) {
@@ -363,6 +373,9 @@ export function createIamService({ store, secrets, sendOtpHook = null, mailerHoo
     const user = store.state.portal_users.find((u) => u.id === rec.user_id);
     if (!user || user.status !== "active") return { status: 401, error: "Account inactive." };
 
+    const isMob = isMobileDeviceLabel(rec.device_label);
+    const accessTtlSec = isMob ? MOBILE_ACCESS_TTL_SEC : ACCESS_TTL_SEC;
+    const refreshTtlMs = isMob ? MOBILE_REFRESH_TTL_MS : REFRESH_TTL_MS;
     rec.revoked_at = new Date().toISOString();
     const newRaw = `vgl_rt_${crypto.randomBytes(36).toString("base64url")}`;
     store.state.refresh_tokens.push({
@@ -371,17 +384,17 @@ export function createIamService({ store, secrets, sendOtpHook = null, mailerHoo
       token_hash: sha256Hex(newRaw),
       family_id: rec.family_id,
       device_label: rec.device_label,
-      expires_at: new Date(Date.now() + REFRESH_TTL_MS).toISOString(),
+      expires_at: new Date(Date.now() + refreshTtlMs).toISOString(),
       revoked_at: null,
       created_at: new Date().toISOString(),
     });
     const accessToken = signRs256Jwt(
       { iss: "vigil-portal", typ: "access", sub: user.id, org_id: user.org_id, role: user.role, email: user.email },
       secrets.jwt.privateKeyPem,
-      { kid: secrets.jwt.kid, expiresInSec: ACCESS_TTL_SEC }
+      { kid: secrets.jwt.kid, expiresInSec: accessTtlSec }
     );
     store.markDirty("refresh_tokens");
-    return { status: 200, data: { ok: true, accessToken, refreshToken: newRaw, expiresIn: ACCESS_TTL_SEC, user: sanitizeUser(user) } };
+    return { status: 200, data: { ok: true, accessToken, refreshToken: newRaw, expiresIn: accessTtlSec, user: sanitizeUser(user) } };
   }
 
   function revokeRefreshToken(rawRefreshToken, ip = "") {
