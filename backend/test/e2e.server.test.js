@@ -495,7 +495,7 @@ test("Full E2E: HTTP/HTTPS + Auth + Legacy NVR + ISUP 5.0 TLS + STUN/WS P2P + VD
         body: { device_uid: "VGL-AUTO-01" },
       });
       assert.equal(defaultBoot.status, 200);
-      assert.equal(defaultBoot.json.media_relay_disabled, true, "relay must be opt-in (zero cloud bandwidth by default)");
+      assert.equal(defaultBoot.json.media_relay_disabled, false, "relay fallback should be enabled by default unless VIGIL_ALLOW_MEDIA_RELAY=0");
       process.env.VIGIL_ALLOW_MEDIA_RELAY = "1";
 
       const bootRes = await reqRaw(`${httpsBase}/api/nvr/mobile/p2p-bootstrap`, {

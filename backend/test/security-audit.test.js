@@ -147,7 +147,7 @@ test("Audit Hardening: blocks privilege escalation, cross-tenant offline key/lin
       body: { device_uid: "VGL-AUDIT-A" },
     });
     assert.equal(bootDefault.status, 200);
-    assert.equal(bootDefault.json.media_relay_disabled, true);
+    assert.equal(bootDefault.json.media_relay_disabled, false);
     process.env.VIGIL_ALLOW_MEDIA_RELAY = "1";
     const bootA = await reqRaw(`${base}/api/nvr/mobile/p2p-bootstrap`, {
       method: "POST",

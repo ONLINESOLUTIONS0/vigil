@@ -12,9 +12,9 @@ const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
  * Minimal RFC 5389 STUN Binding responder for NAT address discovery + WebSocket ICE Broker + Coturn HMAC credentials.
  */
 export function createP2pService({ store, secrets, deviceFleet, stunHost = "127.0.0.1", stunPort = 0 }) {
-  // Zero-cloud-bandwidth policy: media relay is OFF unless explicitly enabled (VIGIL_ALLOW_MEDIA_RELAY=1).
-  // Remote access relies on direct P2P (LAN / IPv6 / UPnP / PCP / NAT-PMP / hole punching).
-  const isMediaRelayEnabled = () => process.env.VIGIL_ALLOW_MEDIA_RELAY === "1";
+  // Allow Vigil HTTPS media relay fallback by default when direct UDP P2P is blocked (matches server.js & NVR).
+  // Set VIGIL_ALLOW_MEDIA_RELAY=0 to enforce strict zero-cloud-bandwidth direct-P2P-only mode.
+  const isMediaRelayEnabled = () => process.env.VIGIL_ALLOW_MEDIA_RELAY !== "0";
   let stunSocket = null;
   let boundStunPort = stunPort;
   const signalingRooms = new Map(); // sessionId -> Set<{ socket, claims }>
