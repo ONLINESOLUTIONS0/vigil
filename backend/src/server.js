@@ -173,6 +173,7 @@ export async function createVigilPortalApp({
     licensing,
     secrets,
     mailer,
+    pushService,
     onDeviceEvent: (uid, ev) => p2p?.pushEventToNvr(uid, ev),
   });
   const billing = createBillingService({
@@ -1232,10 +1233,14 @@ export async function createVigilPortalApp({
         return sendJson(req, res, r.status, r.status === 200 ? r.data : { detail: r.error });
       }
       if (req.method === "POST" && pathname === "/api/nvr/device/forgot-password") {
+        const hmacChk = verifyDeviceHmacIfConfigured(req, rawBody, body.device_uid);
+        if (!hmacChk.ok) return sendJson(req, res, 401, { ok: false, error: hmacChk.error, detail: hmacChk.error });
         const r = await deviceFleet.requestDevicePasswordResetOtp(body, ip);
         return sendJson(req, res, r.status, r.status === 200 ? r.data : { ok: false, error: r.error, detail: r.error });
       }
       if (req.method === "POST" && pathname === "/api/nvr/device/verify-reset-code") {
+        const hmacChk = verifyDeviceHmacIfConfigured(req, rawBody, body.device_uid);
+        if (!hmacChk.ok) return sendJson(req, res, 401, { ok: false, verified: false, error: hmacChk.error, detail: hmacChk.error });
         const r = deviceFleet.verifyDevicePasswordResetOtp(body, ip);
         return sendJson(req, res, r.status, r.data || { ok: false, verified: false, error: r.error, detail: r.error });
       }

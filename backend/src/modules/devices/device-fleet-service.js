@@ -160,7 +160,7 @@ function scrubSettingsSecrets(val) {
   return out;
 }
 
-export function createDeviceFleetService({ store, licensing, secrets = null, mailer = null, onDeviceEvent = null }) {
+export function createDeviceFleetService({ store, licensing, secrets = null, mailer = null, pushService = null, onDeviceEvent = null }) {
   const resetReqLog = new Map();
   const normalizeUid = (raw) => String(raw || "").trim().toUpperCase();
   const getPlatformOrg = () => store.state.organizations.find((o) => o.org_type === "platform") || store.state.organizations[0];
@@ -675,14 +675,47 @@ export function createDeviceFleetService({ store, licensing, secrets = null, mai
     return true;
   }
 
+  function maskOtpTarget(channel, raw) {
+    const val = String(raw || "").trim();
+    if (!val) return "";
+    if (channel === "email") {
+      const at = val.indexOf("@");
+      if (at < 1) return "";
+      const local = val.slice(0, at);
+      return `${local[0]}${"*".repeat(Math.max(2, Math.min(6, local.length - 1)))}${val.slice(at)}`;
+    }
+    const clean = val.replace(/\s+/g, "");
+    if (clean.length <= 4) return "****";
+    return `${"*".repeat(Math.min(6, clean.length - 4))}${clean.slice(-4)}`;
+  }
+
+  function normalizePhoneDigitsForOtp(raw) {
+    const digits = String(raw || "").replace(/\D/g, "");
+    return digits.length >= 7 && digits.length <= 15 ? String(raw || "").trim().slice(0, 24) : "";
+  }
+
   async function requestDevicePasswordResetOtp(body, ip = "") {
     const authDev = verifyDeviceIdentityForReset(body);
     if (!authDev.ok) return { status: authDev.status, error: authDev.error };
     const { dev } = authDev;
     const username = String(body?.username || "admin").trim().toLowerCase().slice(0, 64) || "admin";
     const reqEmail = String(body?.recovery_email || "").trim().toLowerCase();
-    if (!mailer?.isConfigured?.()) {
+    const reqPhone = normalizePhoneDigitsForOtp(body?.recovery_phone || "");
+    const ch = String(body?.channel || "email").trim().toLowerCase() || "email";
+    if (!["email", "sms", "whatsapp", "telegram"].includes(ch)) {
+      return { status: 400, error: "Unsupported OTP channel. Use email, sms, whatsapp, or telegram." };
+    }
+    if (ch === "email" && !mailer?.isConfigured?.()) {
       return { status: 503, error: "Portal email service (SMTP) is not configured." };
+    }
+    if (ch === "sms" && !pushService?.isSmsConfigured?.()) {
+      return { status: 503, error: "Portal SMS OTP channel is not enabled." };
+    }
+    if (ch === "whatsapp" && !pushService?.isWhatsappConfigured?.()) {
+      return { status: 503, error: "Portal WhatsApp OTP channel is not enabled." };
+    }
+    if (ch === "telegram" && !pushService?.isTelegramOtpConfigured?.()) {
+      return { status: 503, error: "Portal Telegram OTP channel is not enabled." };
     }
 
     const nowMs = Date.now();
@@ -710,43 +743,61 @@ export function createDeviceFleetService({ store, licensing, secrets = null, mai
       || portalUsers.find((u) => u.org_id === dev.org_id && u.role === "org_owner" && u.status === "active")
       || null;
 
-    let toEmail = "";
     const isUnclaimed = (dev.telemetry_json?.claim_status || "claimed") === "unclaimed";
-    const verifiedOwnerEmail = String(
-      ownerUser?.email ||
-      claimerEmail ||
-      dev.telemetry_json?.billing_customer_email ||
-      dev.telemetry_json?.customer_email ||
-      ""
-    ).trim().toLowerCase();
-    // Security invariant: once claimed, NVR-reported emails NEVER override a verified portal owner email.
-    const reportedEmails = (isUnclaimed || !verifiedOwnerEmail) && Array.isArray(dev.telemetry_json?.nvr_registered_emails)
-      ? dev.telemetry_json.nvr_registered_emails.map((e) => String(e || "").trim().toLowerCase()).filter(Boolean)
-      : [];
-    const reportedOwner = (isUnclaimed || !verifiedOwnerEmail)
-      ? String(dev.telemetry_json?.nvr_owner_email || "").trim().toLowerCase()
-      : "";
-    const ownerEmail = verifiedOwnerEmail || reportedOwner || reportedEmails[0] || "";
-    if (reqEmail && EMAIL_RE.test(reqEmail)) {
-      const allowedOrgUser = portalUsers.some(
-        (u) => u.org_id === dev.org_id && u.status === "active" && String(u.email || "").toLowerCase() === reqEmail
-      );
-      const allowedKnownEmail = [
-        ownerEmail,
-        String(dev.telemetry_json?.billing_customer_email || "").trim().toLowerCase(),
-        String(dev.telemetry_json?.customer_email || "").trim().toLowerCase(),
-        ...(reportedOwner ? [reportedOwner] : []),
-        ...reportedEmails,
-      ].filter(Boolean).includes(reqEmail);
-      if (allowedOrgUser || allowedKnownEmail) {
-        toEmail = reqEmail;
+    let targetAddr = "";
+    if (ch === "email") {
+      const verifiedOwnerEmail = String(
+        ownerUser?.email ||
+        claimerEmail ||
+        dev.telemetry_json?.billing_customer_email ||
+        dev.telemetry_json?.customer_email ||
+        ""
+      ).trim().toLowerCase();
+      // Security invariant: once claimed, NVR-reported emails NEVER override a verified portal owner email.
+      const reportedEmails = (isUnclaimed || !verifiedOwnerEmail) && Array.isArray(dev.telemetry_json?.nvr_registered_emails)
+        ? dev.telemetry_json.nvr_registered_emails.map((e) => String(e || "").trim().toLowerCase()).filter(Boolean)
+        : [];
+      const reportedOwner = (isUnclaimed || !verifiedOwnerEmail)
+        ? String(dev.telemetry_json?.nvr_owner_email || "").trim().toLowerCase()
+        : "";
+      const ownerEmail = verifiedOwnerEmail || reportedOwner || reportedEmails[0] || "";
+      if (reqEmail && EMAIL_RE.test(reqEmail)) {
+        const allowedOrgUser = portalUsers.some(
+          (u) => u.org_id === dev.org_id && u.status === "active" && String(u.email || "").toLowerCase() === reqEmail
+        );
+        const allowedKnownEmail = [
+          ownerEmail,
+          String(dev.telemetry_json?.billing_customer_email || "").trim().toLowerCase(),
+          String(dev.telemetry_json?.customer_email || "").trim().toLowerCase(),
+          ...(reportedOwner ? [reportedOwner] : []),
+          ...reportedEmails,
+        ].filter(Boolean).includes(reqEmail);
+        if (allowedOrgUser || allowedKnownEmail) {
+          targetAddr = reqEmail;
+        }
       }
-    }
-    if (!toEmail && ownerEmail && EMAIL_RE.test(ownerEmail)) {
-      toEmail = ownerEmail;
-    }
-    if (!toEmail) {
-      return { status: 400, error: "No authorized owner email is linked to this device." };
+      if (!targetAddr && ownerEmail && EMAIL_RE.test(ownerEmail)) {
+        targetAddr = ownerEmail;
+      }
+      if (!targetAddr) {
+        return { status: 400, error: "No authorized owner email is linked to this device." };
+      }
+    } else if (ch === "sms" || ch === "whatsapp") {
+      const verifiedOwnerPhone = normalizePhoneDigitsForOtp(
+        ownerUser?.phone || dev.telemetry_json?.billing_customer_phone || ""
+      );
+      const reportedPhone = (isUnclaimed || !verifiedOwnerPhone)
+        ? normalizePhoneDigitsForOtp(dev.telemetry_json?.nvr_owner_phone || reqPhone || "")
+        : "";
+      targetAddr = verifiedOwnerPhone || reportedPhone || "";
+      if (!targetAddr) {
+        return { status: 400, error: `No authorized mobile number is linked to this device for ${ch.toUpperCase()} OTP.` };
+      }
+    } else if (ch === "telegram") {
+      targetAddr = String(ownerUser?.telegram_chat_id || "").trim();
+      if (!targetAddr) {
+        return { status: 400, error: "No Telegram Chat ID is linked to the owner account for Telegram OTP." };
+      }
     }
 
     const otpCode = String(crypto.randomInt(100000, 1000000));
@@ -756,7 +807,8 @@ export function createDeviceFleetService({ store, licensing, secrets = null, mai
       device_id: dev.id,
       device_uid: dev.device_uid,
       username,
-      email: toEmail,
+      channel: ch,
+      email: ch === "email" ? targetAddr : String(ownerUser?.email || ""),
       user_id: ownerUser?.id || "",
       otp_hash: sha256Hex(otpCode),
       attempts: 0,
@@ -769,31 +821,36 @@ export function createDeviceFleetService({ store, licensing, secrets = null, mai
     store.markDirty("otp_challenges");
 
     try {
-      const sendRes = await mailer.sendOtpEmail(toEmail, otpCode, "reset");
+      const sendRes = ch === "email"
+        ? await mailer.sendOtpEmail(targetAddr, otpCode, "reset")
+        : await pushService.sendOtp({ channel: ch, recipient: targetAddr, otpCode, purpose: "reset" });
       if (!sendRes?.sent) {
         store.state.otp_challenges = (store.state.otp_challenges || []).filter((c) => c.id !== challenge.id);
         store.markDirty("otp_challenges");
-        return { status: 503, error: sendRes?.reason || "Portal email service could not send reset code." };
+        return { status: 503, error: sendRes?.reason || sendRes?.error || `Portal ${ch} service could not send reset code.` };
       }
     } catch (err) {
       store.state.otp_challenges = (store.state.otp_challenges || []).filter((c) => c.id !== challenge.id);
       store.markDirty("otp_challenges");
-      return { status: 502, error: `Failed to email reset code: ${err.message}` };
+      return { status: 502, error: `Failed to send ${ch} reset code: ${err.message}` };
     }
 
     appendAuditEntry(store, {
       orgId: dev.org_id,
       actorUserId: ownerUser?.id || null,
-      actorEmail: toEmail,
+      actorEmail: ch === "email" ? targetAddr : String(ownerUser?.email || dev.device_uid),
       actorIp: ip,
       action: "nvr_device_reset_request",
       targetRef: `${dev.device_uid}:${username}`,
       outcome: "success",
+      details: { channel: ch },
     });
     return {
       status: 200,
       data: {
         ok: true,
+        channel: ch,
+        maskedTarget: maskOtpTarget(ch, targetAddr),
         expiresInMin: Math.round(RESET_OTP_TTL_MS / 60_000),
         cooldownSec: Math.round(RESET_COOLDOWN_MS / 1000),
       },
